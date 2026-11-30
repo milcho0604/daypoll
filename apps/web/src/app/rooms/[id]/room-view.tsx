@@ -702,14 +702,6 @@ export default function RoomView({
       // 같은 PIN 충돌이면 닉네임 입력 모드로 전환 (모달 유지) — 모달 부제가 이유를 설명한다
       if (err instanceof ApiError && err.status === 409) {
         setRecoverNeedsNickname(true);
-      } else if (
-        err instanceof ApiError &&
-        err.status === 429 &&
-        serverText(err).includes('provide nickname')
-      ) {
-        // 비밀번호만으로 하는 복원이 이 방에서 잠겼다 — 닉네임을 같이 넣는 길은 열려 있다.
-        setRecoverNeedsNickname(true);
-        setModalError(recoverMsg(err));
       } else {
         setModalError(recoverMsg(err));
       }
@@ -1983,9 +1975,7 @@ function recoverMsg(err: unknown): string {
     if (err.status === 429) {
       const text = serverText(err);
       if (text.startsWith('pin recovery locked')) {
-        return text.includes('provide nickname')
-          ? '비밀번호만으로 불러오기는 한동안 잠겼어요. 닉네임도 같이 넣어주세요.'
-          : '복원이 한동안 잠겼어요. 처음 들어왔던 기기에서는 그대로 쓸 수 있어요.';
+        return '복원이 한동안 잠겼어요. 처음 들어왔던 기기에서는 그대로 쓸 수 있어요.';
       }
       if (text.startsWith('too many concurrent')) {
         return '지금 시도가 몰렸어요. 잠깐 뒤에 다시 해주세요.';

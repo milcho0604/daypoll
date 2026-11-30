@@ -87,10 +87,10 @@ describe('security hardening e2e', () => {
         [id, nickname],
       )
     ).rows[0].n;
-  const roomOnlyCount = async (id: string) =>
+  const roomTestCount = async (id: string) =>
     (
       await pool().query<{ n: number }>(
-        'SELECT pin_only_fail_count AS n FROM rooms WHERE id=$1',
+        'SELECT pin_test_count AS n FROM rooms WHERE id=$1',
         [id],
       )
     ).rows[0].n;
@@ -196,19 +196,19 @@ describe('security hardening e2e', () => {
       );
     const setRoom = (id: string, count: number, daysAgo: number) =>
       pool().query(
-        `UPDATE rooms SET pin_only_fail_count = $2,
-           pin_only_fail_since = now() - make_interval(days => $3)
+        `UPDATE rooms SET pin_test_count = $2,
+           pin_test_since = now() - make_interval(days => $3)
          WHERE id=$1`,
         [id, count, daysAgo],
       );
 
-    it('닉네임 경로: 59 → 한 번 더 틀리면 잠기고, 메모리를 비우거나 다른 IP 여도 scrypt 없이 429', async () => {
+    it('닉네임 경로: 19 → 한 번 더 틀리면 잠기고, 메모리를 비우거나 다른 IP 여도 scrypt 없이 429', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await setNick(id, 59, 1);
+      await setNick(id, 19, 1);
       const wrong = await recover(id, { nickname: 'memo', pin: '9999' });
       expect(wrong.status).toBe(403);
-      expect(await pinFailCount(id, 'memo')).toBe(60);
+      expect(await pinFailCount(id, 'memo')).toBe(20);
 
       clearMemory(); // 재시작 흉내
       verifySpy.mockClear();
@@ -227,18 +227,18 @@ describe('security hardening e2e', () => {
       );
       expect(right.status).toBe(429);
       expect(verifySpy).not.toHaveBeenCalled();
-      expect(await pinFailCount(id, 'memo')).toBe(60);
+      expect(await pinFailCount(id, 'memo')).toBe(20);
     });
 
     it('창(30일)이 지나면 잠금이 풀리고 카운트가 새로 시작된다', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await setNick(id, 60, 31);
+      await setNick(id, 20, 31);
       const right = await recover(id, { nickname: 'memo', pin: '1234' });
       expect(right.status).toBe(201);
       // 새 창: 1 로 리셋 → 성공 환불 → 0
       expect(await pinFailCount(id, 'memo')).toBe(0);
-      await setNick(id, 60, 31);
+      await setNick(id, 20, 31);
       const wrong = await recover(
         id,
         { nickname: 'memo', pin: '9999' },
@@ -264,44 +264,124 @@ describe('security hardening e2e', () => {
     it('성공하면 이번 예약 1회만 환불 — 공격자가 쌓은 실패 기록은 남는다', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await setNick(id, 50, 1);
+      await setNick(id, 10, 1);
+      await setRoom(id, 5, 1);
       const ok = await recover(id, { nickname: 'memo', pin: '1234' });
       expect(ok.status).toBe(201);
-      expect(await pinFailCount(id, 'memo')).toBe(50); // +1 예약, -1 환불
+      expect(await pinFailCount(id, 'memo')).toBe(10); // +1 예약, -1 환불
+      expect(await roomTestCount(id)).toBe(5); // 방 예산도 +1, -1
     });
 
-    it('PIN 만 넣는 경로: 방 120회 상한 — 성공은 환불, 상한 뒤엔 429 + 닉네임 경로는 열려 있음', async () => {
+    it('방 예산 150 은 두 경로 합산 — 바닥나면 PIN-only·닉네임 모두 scrypt 없이 429, 창이 지나면 다시 열림', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
       await setRoom(id, 10, 1);
       const ok = await recover(id, { pin: '1234' });
       expect(ok.status).toBe(201);
-      expect(await roomOnlyCount(id)).toBe(10); // +1 예약, -1 환불
+      expect(await roomTestCount(id)).toBe(10); // +1 예약, -1 환불
 
-      await setRoom(id, 119, 1);
+      await setRoom(id, 149, 1);
       const wrong = await recover(id, { pin: '9999' });
       expect(wrong.status).toBe(403);
-      expect(await roomOnlyCount(id)).toBe(120);
+      expect(await roomTestCount(id)).toBe(150);
 
       clearMemory();
       verifySpy.mockClear();
-      const locked = await recover(id, { pin: '1234' }, '198.51.100.77');
-      expect(locked.status).toBe(429);
-      expect(String(locked.body.message)).toContain('pin recovery locked');
-      expect(verifySpy).not.toHaveBeenCalled();
-      const withNick = await recover(
+      const lockedPinOnly = await recover(id, { pin: '1234' }, '198.51.100.77');
+      expect(lockedPinOnly.status).toBe(429);
+      expect(lockedPinOnly.body.message).toBe('pin recovery locked');
+      const lockedNick = await recover(
         id,
         { nickname: 'memo', pin: '1234' },
-        '198.51.100.77',
+        '198.51.100.78',
       );
-      expect(withNick.status).toBe(201);
+      expect(lockedNick.status).toBe(429);
+      expect(lockedNick.body.message).toBe('pin recovery locked');
+      expect(verifySpy).not.toHaveBeenCalled();
+      expect(await roomTestCount(id)).toBe(150);
+      expect(await pinFailCount(id, 'memo')).toBe(0); // 참여자 예산은 건드리지 않음
 
-      // 창이 지나면 PIN 만 넣는 경로도 다시 열린다
-      await setRoom(id, 120, 31);
+      // 창이 지나면 두 경로 모두 다시 열린다
+      await setRoom(id, 150, 31);
       clearMemory();
-      const reopened = await recover(id, { pin: '1234' }, '198.51.100.78');
+      const reopened = await recover(id, { pin: '1234' }, '198.51.100.79');
       expect(reopened.status).toBe(201);
-      expect(await roomOnlyCount(id)).toBe(0); // 1 로 리셋 후 환불
+      expect(await roomTestCount(id)).toBe(0); // 1 로 리셋 후 환불
+    });
+
+    it('닉네임 경로도 방 예산을 1 쓰고, 틀린 시도는 남고 성공은 환불된다', async () => {
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      await setRoom(id, 100, 1);
+      const wrong = await recover(id, { nickname: 'memo', pin: '9999' });
+      expect(wrong.status).toBe(403);
+      expect(await roomTestCount(id)).toBe(101);
+      const ok = await recover(
+        id,
+        { nickname: 'memo', pin: '1234' },
+        '198.51.100.40',
+      );
+      expect(ok.status).toBe(201);
+      expect(await roomTestCount(id)).toBe(101); // +1 예약, -1 환불
+    });
+
+    it('참여자 예산(20)이 바닥나 막히면 방금 잡은 방 예산은 돌려준다', async () => {
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      await setNick(id, 20, 1);
+      await setRoom(id, 7, 1);
+      const r = await recover(id, { nickname: 'memo', pin: '1234' });
+      expect(r.status).toBe(429);
+      expect(r.body.message).toBe('pin recovery locked');
+      expect(await roomTestCount(id)).toBe(7);
+      // 없는 닉네임도 방 예산을 돌려준다
+      const none = await recover(
+        id,
+        { nickname: 'nobody', pin: '1234' },
+        '198.51.100.41',
+      );
+      expect(none.status).toBe(403);
+      expect(await roomTestCount(id)).toBe(7);
+    });
+
+    it('동시 요청이 방 예산·참여자 예산을 넘겨 통과하지 못한다', async () => {
+      S.PIN_ROOM_MAX_IN_FLIGHT = 100;
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      await setNick(id, 17, 1); // 참여자 예산 3 남음
+      verifySpy.mockClear();
+      const results = await Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          recover(
+            id,
+            { nickname: 'memo', pin: String(4000 + i) },
+            `203.0.113.${100 + i}`,
+          ),
+        ),
+      );
+      expect(results.filter((r) => r.status === 403)).toHaveLength(3);
+      expect(results.filter((r) => r.status === 429)).toHaveLength(9);
+      expect(verifySpy).toHaveBeenCalledTimes(3);
+      expect(await pinFailCount(id, 'memo')).toBe(20);
+      expect(await roomTestCount(id)).toBe(3); // 막힌 9건은 방 예산을 돌려줌
+
+      // 방 예산 쪽: 남은 2 만 허용
+      await setRoom(id, 148, 1);
+      await setNick(id, 0, 1);
+      clearMemory();
+      verifySpy.mockClear();
+      const r2 = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          recover(
+            id,
+            { nickname: 'memo', pin: String(5000 + i) },
+            `203.0.114.${100 + i}`,
+          ),
+        ),
+      );
+      expect(r2.filter((r) => r.status === 403)).toHaveLength(2);
+      expect(verifySpy).toHaveBeenCalledTimes(2);
+      expect(await roomTestCount(id)).toBe(150);
     });
 
     it('PIN 만 넣는 경로는 후보 수만큼(PIN 검증 횟수) 방 카운터를 올리고, 성공하면 같은 만큼 환불', async () => {
@@ -312,16 +392,16 @@ describe('security hardening e2e', () => {
       await setRoom(id, 10, 1);
       const wrong = await recover(id, { pin: '0000' });
       expect(wrong.status).toBe(403);
-      expect(await roomOnlyCount(id)).toBe(13); // 후보 3명 → +3
+      expect(await roomTestCount(id)).toBe(13); // 후보 3명 → +3
       const ok = await recover(id, { pin: '5678' }, '198.51.100.31');
       expect(ok.status).toBe(201);
       expect(ok.body.nickname).toBe('b');
-      expect(await roomOnlyCount(id)).toBe(13); // +3 예약, -3 환불
+      expect(await roomTestCount(id)).toBe(13); // +3 예약, -3 환불
 
-      await setRoom(id, 118, 1);
+      await setRoom(id, 148, 1);
       const w2 = await recover(id, { pin: '0001' }, '198.51.100.32');
-      expect(w2.status).toBe(403); // 118 < 120 이라 통과, 121 로 넘어감
-      expect(await roomOnlyCount(id)).toBe(121);
+      expect(w2.status).toBe(403); // 148 < 150 이라 통과, 151 로 넘어감
+      expect(await roomTestCount(id)).toBe(151);
       const locked = await recover(id, { pin: '5678' }, '198.51.100.33');
       expect(locked.status).toBe(429);
     });
@@ -405,7 +485,7 @@ describe('security hardening e2e', () => {
         expect(r.body.message).toBe('multiple matches — provide nickname');
       }
       expect(verifySpy).not.toHaveBeenCalled();
-      expect(await roomOnlyCount(id)).toBe(0);
+      expect(await roomTestCount(id)).toBe(0);
       // 닉네임을 넣으면 복원된다
       const r = await recover(
         id,
