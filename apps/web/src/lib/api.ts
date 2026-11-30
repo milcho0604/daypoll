@@ -76,16 +76,44 @@ function cacheOptions(opts: ApiOptions): RequestInit & { next?: { revalidate: nu
   return opts.cache ? { cache: opts.cache } : {};
 }
 
-// 호출자가 signal 을 안 줬고 서버에서 도는 경우에만 타임아웃을 건다.
-// (브라우저는 사용자가 기다리거나 떠나면 되고, 폴링은 다음 주기에 다시 한다.)
-function serverTimeoutSignal(): AbortSignal | undefined {
-  return typeof window === 'undefined'
-    ? AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS)
-    : undefined;
+// 시간 제한 — 호출자가 signal 을 안 줬을 때만.
+// - 서버(SSR): 모든 호출 4초. 못 받으면 호출부 catch 가 "서버 점검 중" 화면을 그린다.
+// - 브라우저의 쓰기(POST/PUT/PATCH/DELETE): 10초. API 가 멈추면 "저장 중…" 이 영영
+//   안 풀리던 걸 기존 실패·다시 시도 화면으로 보낸다. 조회(GET)는 폴링이 다음 주기에
+//   다시 하니 건드리지 않는다.
+export const BROWSER_WRITE_TIMEOUT_MS = 10000;
+
+function timeoutSignal(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  // 오래된 브라우저(Safari 16 미만 등)
+  const ctrl = new AbortController();
+  setTimeout(
+    () => ctrl.abort(new DOMException('timeout', 'TimeoutError')),
+    ms,
+  );
+  return ctrl.signal;
+}
+
+function defaultSignal(method: string): AbortSignal | undefined {
+  if (typeof window === 'undefined') {
+    return timeoutSignal(SERVER_FETCH_TIMEOUT_MS);
+  }
+  return method === 'GET' ? undefined : timeoutSignal(BROWSER_WRITE_TIMEOUT_MS);
+}
+
+// 응답이 시간 안에 안 온 경우. 화면에 그대로 보여도 되는 한국어 문구를 message 로 둔다
+// (영어 "signal timed out" 이 새지 않게). 서버가 요청을 이미 처리했을 수도 있어
+// 문구는 "다시 시도" 를 권한다 — 같은 저장을 다시 보내도 결과는 같다(멱등).
+export class ApiTimeoutError extends Error {
+  constructor() {
+    super('서버 응답이 너무 늦어요. 잠시 후 다시 시도해주세요.');
+    this.name = 'TimeoutError';
+  }
 }
 
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   let res: Response;
+  const method = opts.method ?? 'GET';
   try {
     // Content-Type 은 본문이 있을 때만. GET 에까지 application/json 을 붙이면
     // "simple request" 조건이 깨져 브라우저가 매 GET 앞에 OPTIONS(preflight)를
@@ -93,18 +121,22 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
     // x-client-token 이 붙는 요청은 여전히 preflight 되지만, API 쪽
     // Access-Control-Max-Age(2시간, 브라우저 상한에 따라 최대) 로 가끔만 보낸다.
     res = await fetch(`${BASE_URL}${path}`, {
-      method: opts.method ?? 'GET',
+      method,
       headers: {
         ...(opts.body != null ? { 'Content-Type': 'application/json' } : {}),
         ...(opts.headers ?? {}),
       },
       body: opts.body != null ? JSON.stringify(opts.body) : undefined,
       ...cacheOptions(opts),
-      signal: opts.signal ?? serverTimeoutSignal(),
+      signal: opts.signal ?? defaultSignal(method),
     });
   } catch (err) {
     // abort 는 사용자가 화면을 떠났거나 컴포넌트가 언마운트된 것 — 장애 아님.
     if ((err as Error)?.name !== 'AbortError') notifyServerReachable(false);
+    // 호출자가 준 signal 이 아니라 우리 타임아웃이 끊은 것 — 한국어 오류로 바꿔 던진다.
+    if ((err as Error)?.name === 'TimeoutError' && !opts.signal) {
+      throw new ApiTimeoutError();
+    }
     throw err;
   }
   // HTTP 응답을 받았다는 것 자체가 도달 성공. 단 게이트웨이 계열은 백엔드 다운.

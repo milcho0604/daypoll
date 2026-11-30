@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { api, ApiError } from './api';
+import { api, ApiError, ApiTimeoutError } from './api';
 
 // 실패 응답의 본문은 딱 한 번만 읽어야 한다.
 // res.json() 이 실패한 뒤 res.text() 를 부르면 스트림이 이미 소비돼
@@ -83,7 +83,56 @@ describe('api() 서버 타임아웃', () => {
     expect(init.signal).toBeUndefined();
   });
 
-  it('타임아웃이 나면 TimeoutError 가 그대로 던져진다 (호출부 catch 가 점검 화면)', async () => {
+  it('브라우저의 쓰기(PUT/POST/PATCH/DELETE)에는 10초 타임아웃 signal 이 붙는다', async () => {
+    for (const method of ['PUT', 'POST', 'PATCH', 'DELETE'] as const) {
+      const fetchMock = captureSignal();
+      vi.stubGlobal('window', { dispatchEvent: () => true });
+      vi.stubGlobal('CustomEvent', class {});
+      await api('/rooms/x', { method, body: {} });
+      const init = fetchMock.mock.calls[0][1] as RequestInit;
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(init.signal?.aborted).toBe(false);
+    }
+  });
+
+  it('브라우저에서도 호출자가 준 signal 은 그대로 쓴다', async () => {
+    const fetchMock = captureSignal();
+    vi.stubGlobal('window', { dispatchEvent: () => true });
+    vi.stubGlobal('CustomEvent', class {});
+    const ctrl = new AbortController();
+    await api('/rooms/x', { method: 'PUT', body: {}, signal: ctrl.signal });
+    expect((fetchMock.mock.calls[0][1] as RequestInit).signal).toBe(ctrl.signal);
+  });
+
+  it('쓰기 타임아웃은 한국어 ApiTimeoutError 로 바뀌어 던져진다 (영어 문구·ApiError 아님)', async () => {
+    vi.stubGlobal('window', { dispatchEvent: vi.fn(() => true) });
+    vi.stubGlobal('CustomEvent', class {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('signal timed out', 'TimeoutError');
+      }),
+    );
+    const err = await api('/rooms/x', { method: 'PUT', body: {} }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiTimeoutError);
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect((err as Error).name).toBe('TimeoutError');
+    expect((err as Error).message).toMatch(/[가-힣]/);
+    expect((err as Error).message).not.toMatch(/signal|timed out/i);
+  });
+
+  it('호출자가 준 signal 이 끊은 AbortError 는 그대로 던진다 (화면을 떠난 것)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('aborted', 'AbortError');
+      }),
+    );
+    const err = await api('/rooms/x', { signal: new AbortController().signal }).catch((e) => e);
+    expect((err as Error).name).toBe('AbortError');
+  });
+
+  it('서버(SSR)에서의 타임아웃도 같은 오류 — 호출부 catch 는 ApiError 가 아니면 점검 화면', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -91,7 +140,7 @@ describe('api() 서버 타임아웃', () => {
       }),
     );
     const err = await api('/rooms/x').catch((e) => e);
-    expect((err as Error).name).toBe('TimeoutError');
+    expect(err).toBeInstanceOf(ApiTimeoutError);
     expect(err).not.toBeInstanceOf(ApiError);
   });
 });
