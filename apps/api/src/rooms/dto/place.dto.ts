@@ -6,6 +6,7 @@ import {
   IsString,
   Length,
   Matches,
+  Max,
   MaxLength,
   Min,
   ValidateIf,
@@ -52,5 +53,6 @@ export class AddPlaceDto {
 export class ConfirmPlaceDto {
   @IsInt()
   @Min(1)
+  @Max(Number.MAX_SAFE_INTEGER)
   placeId!: number;
 }

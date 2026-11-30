@@ -9,6 +9,7 @@ import {
 } from '@whenever/shared';
 import { ApiError } from '@/lib/api';
 import { createRoom } from '@/lib/rooms';
+import { koServerMsgs } from '@/lib/server-messages';
 import { writeTokens } from '@/lib/tokens';
 import { recordRoom } from '@/lib/recent-rooms';
 import DateBuilder from '@/components/date-builder';
@@ -108,7 +109,7 @@ export default function CreateRoomForm() {
       const msg =
         err instanceof ApiError
           ? typeof err.payload === 'object' && err.payload && 'message' in err.payload
-            ? String((err.payload as { message: unknown }).message)
+            ? koServerMsgs((err.payload as { message: unknown }).message)
             : `API ${err.status}`
           : (err as Error).message;
       setError(msg);

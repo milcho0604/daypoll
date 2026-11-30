@@ -281,3 +281,8 @@ export interface NoticeInput {
 }
 
 export const HEADER_ADMIN_TOKEN = 'x-admin-token';
+
+// 방 하나의 참여자 상한. 운영 실측 최대 8명이라 실사용자는 닿지 않는다 —
+// 봇이 한 방에 참여자를 무한히 만들어 결과·소켓 페이로드를 부풀리는 걸 막는 안전망.
+// API 가 입장(join) 트랜잭션 안에서 강제하고, 꽉 차면 409 "room is full".
+export const MAX_PARTICIPANTS_PER_ROOM = 100;

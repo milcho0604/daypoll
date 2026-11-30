@@ -4,7 +4,6 @@ import {
   Delete,
   Headers,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
   Put,
@@ -13,6 +12,7 @@ import {
 import type { Request } from 'express';
 import { HEADER_CLIENT_TOKEN, HEADER_CREATOR_TOKEN } from '@whenever/shared';
 import { clientIp } from '../common/client-ip';
+import { ParseIdPipe } from '../common/parse-id.pipe';
 import { RateLimitService } from '../common/rate-limit.service';
 import { AddPlaceDto, ConfirmPlaceDto } from './dto/place.dto';
 import { PlacesService } from './places.service';
@@ -42,7 +42,7 @@ export class PlacesController {
   update(
     @Req() req: Request,
     @Param('roomId') roomId: string,
-    @Param('placeId', ParseIntPipe) placeId: number,
+    @Param('placeId', ParseIdPipe) placeId: number,
     @Headers(HEADER_CLIENT_TOKEN) clientToken: string | undefined,
     @Headers(HEADER_CREATOR_TOKEN) creatorToken: string | undefined,
     @Body() dto: AddPlaceDto,
@@ -55,7 +55,7 @@ export class PlacesController {
   remove(
     @Req() req: Request,
     @Param('roomId') roomId: string,
-    @Param('placeId', ParseIntPipe) placeId: number,
+    @Param('placeId', ParseIdPipe) placeId: number,
     @Headers(HEADER_CLIENT_TOKEN) clientToken: string | undefined,
     @Headers(HEADER_CREATOR_TOKEN) creatorToken: string | undefined,
   ) {
@@ -69,7 +69,7 @@ export class PlacesController {
   vote(
     @Req() req: Request,
     @Param('roomId') roomId: string,
-    @Param('placeId', ParseIntPipe) placeId: number,
+    @Param('placeId', ParseIdPipe) placeId: number,
     @Headers(HEADER_CLIENT_TOKEN) clientToken: string | undefined,
   ) {
     this.rl.check(`place:vote:${clientIp(req)}`, 120, 60);
@@ -80,7 +80,7 @@ export class PlacesController {
   unvote(
     @Req() req: Request,
     @Param('roomId') roomId: string,
-    @Param('placeId', ParseIntPipe) placeId: number,
+    @Param('placeId', ParseIdPipe) placeId: number,
     @Headers(HEADER_CLIENT_TOKEN) clientToken: string | undefined,
   ) {
     this.rl.check(`place:vote:${clientIp(req)}`, 120, 60);
