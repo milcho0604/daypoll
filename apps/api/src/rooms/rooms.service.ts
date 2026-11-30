@@ -22,6 +22,7 @@ import { newRoomId, newToken } from '../common/ids';
 import { normalizePlaceUrl } from '../common/place-url';
 import { secureEquals } from '../common/secure-compare';
 import {
+  BOOT_ID,
   currentChangeSeq,
   RealtimeGateway,
 } from '../realtime/realtime.gateway';
@@ -183,6 +184,8 @@ export class RoomsService implements OnModuleInit {
     {
       // 계산을 시작한 시점의 변경 순번 — 이 순번 이하의 쓰기는 모두 커밋된 뒤라 결과에 들어 있다.
       seq: number;
+      // 서버 프로세스 식별자 — 바뀌면(재시작) 클라이언트가 seq 상태를 버린다.
+      bootId: string;
       results: DateResult[];
       participantCount: number;
       deadline: string | null;
@@ -228,6 +231,7 @@ export class RoomsService implements OnModuleInit {
         : null;
     return {
       seq,
+      bootId: BOOT_ID,
       results,
       participantCount: Number(partCountRes.rows[0].c),
       deadline: row.deadline ? row.deadline.toISOString() : null,
@@ -297,7 +301,12 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     creatorToken: string | undefined,
     dateId: number,
-  ): Promise<{ confirmedDateId: number; confirmedDate: string }> {
+  ): Promise<{
+    confirmedDateId: number;
+    confirmedDate: string;
+    seq: number;
+    bootId: string;
+  }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -323,7 +332,7 @@ export class RoomsService implements OnModuleInit {
       [dateId, roomId],
     );
     const confirmedDate = dateRes.rows[0].the_date;
-    this.realtime.emitConfirmed(roomId, {
+    const st = this.realtime.emitConfirmed(roomId, {
       confirmedDateId: dateId,
       confirmedDate,
     });
@@ -331,14 +340,14 @@ export class RoomsService implements OnModuleInit {
       roomId,
       date: confirmedDate,
     });
-    return { confirmedDateId: dateId, confirmedDate };
+    return { confirmedDateId: dateId, confirmedDate, ...st };
   }
 
   // 확정 해제 — 방장이 되돌린다. 투표가 다시 열린다.
   async unconfirm(
     roomId: string,
     creatorToken: string | undefined,
-  ): Promise<{ confirmedDateId: null }> {
+  ): Promise<{ confirmedDateId: null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -354,19 +363,19 @@ export class RoomsService implements OnModuleInit {
       `UPDATE rooms SET confirmed_date_id = NULL, confirmed_at = NULL WHERE id = $1`,
       [roomId],
     );
-    this.realtime.emitConfirmed(roomId, {
+    const st = this.realtime.emitConfirmed(roomId, {
       confirmedDateId: null,
       confirmedDate: null,
     });
     this.realtime.emitAdminEvent('room_unconfirmed', { roomId });
-    return { confirmedDateId: null };
+    return { confirmedDateId: null, ...st };
   }
 
   async updateDeadline(
     roomId: string,
     creatorToken: string | undefined,
     deadline: string | null,
-  ): Promise<{ deadline: string | null }> {
+  ): Promise<{ deadline: string | null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -384,8 +393,8 @@ export class RoomsService implements OnModuleInit {
       deadline,
       roomId,
     ]);
-    this.realtime.emitDeadlineUpdated(roomId, deadline);
-    return { deadline };
+    const st = this.realtime.emitDeadlineUpdated(roomId, deadline);
+    return { deadline, ...st };
   }
 
   // 개설자가 방 생성 후 지역(날씨)을 켜거나 끄거나 바꾼다. creator_token 인증은 마감일과 동일.
@@ -393,7 +402,7 @@ export class RoomsService implements OnModuleInit {
     roomId: string,
     creatorToken: string | undefined,
     region: RegionCode | null,
-  ): Promise<{ region: RegionCode | null }> {
+  ): Promise<{ region: RegionCode | null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -412,8 +421,8 @@ export class RoomsService implements OnModuleInit {
       roomId,
     ]);
     // 이미 방을 열어둔 참여자들도 새로고침 없이 날씨 카드가 뜨거나 사라지게.
-    this.realtime.emitRegionUpdated(roomId, region);
-    return { region };
+    const st = this.realtime.emitRegionUpdated(roomId, region);
+    return { region, ...st };
   }
 
   // 방의 후보날짜 중 예보 범위(약 16일) 안에 드는 날의 날씨. 지역 미설정이면 빈 결과.

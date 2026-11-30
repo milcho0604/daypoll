@@ -33,7 +33,10 @@ import {
 import {
   judgeResultsSeq,
   mergeResultsIntoRoom,
+  newSeqState,
   nextDeadlineTickDelay,
+  recordAck,
+  resetSeqState,
   sameNumberSet,
   SNAPSHOT_FALLBACK_MS,
 } from '@/lib/results-sync';
@@ -159,8 +162,9 @@ export default function RoomView({
   // dirty 중에 도착해 날짜 부분을 못 반영한 결과가 있는지 — 저장이 끝나면 한 번 맞춘다.
   const skippedDatesRef = useRef(false);
   // 서버 순번(seq) 기반 신선도 — 시계는 비교하지 않는다.
-  // applied: 지금까지 반영한 결과의 seq, ackDates/ackPlaces: 내 쓰기 응답이 준 가장 큰 seq.
-  const seqRef = useRef({ applied: 0, ackDates: 0, ackPlaces: 0 });
+  // applied: 지금까지 반영한 결과의 seq, ack*: 내 쓰기 응답·방 상태 이벤트가 준 가장 큰 seq.
+  // 서버 bootId 가 바뀌면(재시작) 비우고, 소켓이 다시 붙을 때도 비운다.
+  const seqRef = useRef(newSeqState());
   // 소켓 join 스냅샷(또는 첫 push)을 받았는지 — 못 받으면 첫 결과를 직접 조회한다.
   const gotSnapshotRef = useRef(false);
   // 최신 방 상태·소켓 연결 여부를 콜백에서 읽기 위한 ref
@@ -269,7 +273,7 @@ export default function RoomView({
     // 서버 순번으로 신선도 판단 — 이미 반영한 것보다 낡은 스냅샷은 통째로 버리고,
     // 내 쓰기보다 먼저 계산된 결과는 그 쓰기가 닿는 부분만 건너뛴다(내 표가 잠깐
     // 되돌아 보이는 것 방지). 건너뛴 부분은 내 쓰기의 push 가 더 큰 seq 로 채운다.
-    const verdict = judgeResultsSeq(r.seq, seqRef.current);
+    const verdict = judgeResultsSeq(r.seq, r.bootId, seqRef.current);
     if (verdict.drop) return true;
     if (r.seq != null) seqRef.current.applied = r.seq;
     const keepDates = dirtyRef.current || verdict.staleDates;
@@ -279,8 +283,16 @@ export default function RoomView({
       verdict.stalePlaces;
     // 저장 중이라 건너뛴 경우만 표시 — 낡아서 건너뛴 건 곧 오는 push 가 채운다.
     skippedDatesRef.current = dirtyRef.current;
-    if (r.deadline !== roomRef.current.deadline) setNow(Date.now());
-    setRoom((prev) => mergeResultsIntoRoom(prev, r, { keepDates, keepPlaces }));
+    if (!verdict.staleRoom && r.deadline !== roomRef.current.deadline) {
+      setNow(Date.now());
+    }
+    setRoom((prev) =>
+      mergeResultsIntoRoom(prev, r, {
+        keepDates,
+        keepPlaces,
+        keepRoomState: verdict.staleRoom,
+      }),
+    );
     return keepPlaces;
   }, []);
 
@@ -289,17 +301,13 @@ export default function RoomView({
     setMyPlaceIds((prev) => (sameNumberSet(prev, next) ? prev : next));
   }, []);
 
-  // 내 쓰기가 서버에 반영됐다는 응답의 seq 를 기록 — 그보다 먼저 계산된 결과는 무시 대상.
-  const ackDates = (res: { seq?: number }) => {
-    if (res.seq != null) {
-      seqRef.current.ackDates = Math.max(seqRef.current.ackDates, res.seq);
-    }
-  };
-  const ackPlaces = (res: { seq?: number }) => {
-    if (res.seq != null) {
-      seqRef.current.ackPlaces = Math.max(seqRef.current.ackPlaces, res.seq);
-    }
-  };
+  // 내 쓰기가 서버에 반영됐다는 응답의 seq 를 기록 — 그보다 먼저 계산된 결과는 그 부분을 못 덮는다.
+  const ackDates = (res: { seq?: number; bootId?: string }) =>
+    recordAck(seqRef.current, 'dates', res);
+  const ackPlaces = (res: { seq?: number; bootId?: string }) =>
+    recordAck(seqRef.current, 'places', res);
+  const ackRoom = (res: { seq?: number; bootId?: string }) =>
+    recordAck(seqRef.current, 'room', res);
 
   // 결과/마감 동기화 — 폴링 fallback·복귀·내 변경 직후가 쓴다 (소켓 push 는 아래 onResults).
   const tick = useCallback(async () => {
@@ -375,6 +383,9 @@ export default function RoomView({
         if (cancelled) return;
         const socket = getSocket();
         const onConnect = () => {
+          // 재연결 — 서버가 그새 재시작했을 수도 있으니 순번 상태를 비우고, 곧 오는
+          // join 스냅샷을 그대로 받아들인다.
+          resetSeqState(seqRef.current);
           liveRef.current = true;
           setLive(true);
           joinRoomChannel(roomId);
@@ -399,11 +410,21 @@ export default function RoomView({
           // 내 정보(내 장소 👍)가 달라질 수 있는 변경일 때만 /me.
           if (payload?.refreshMe) void refreshMine();
         };
-        const onDeadline = (payload: { deadline: string | null }) => {
+        const onDeadline = (payload: {
+          deadline: string | null;
+          seq?: number;
+          bootId?: string;
+        }) => {
+          recordAck(seqRef.current, 'room', payload);
           setRoom((prev) => ({ ...prev, deadline: payload.deadline }));
           setNow(Date.now());
         };
-        const onRegion = (payload: { region: RegionCode | null }) => {
+        const onRegion = (payload: {
+          region: RegionCode | null;
+          seq?: number;
+          bootId?: string;
+        }) => {
+          recordAck(seqRef.current, 'room', payload);
           // 방장이 지역을 켜고/끄면 열려있는 참여자 화면에도 날씨 카드 즉시 반영
           setRoom((prev) => ({ ...prev, region: payload.region }));
         };
@@ -414,7 +435,10 @@ export default function RoomView({
         const onConfirmed = (payload: {
           confirmedDateId: number | null;
           confirmedDate: string | null;
+          seq?: number;
+          bootId?: string;
         }) => {
+          recordAck(seqRef.current, 'room', payload);
           // 방장이 확정/해제하면 열려있는 참여자 화면에 즉시 배너 반영.
           setRoom((prev) => ({
             ...prev,
@@ -925,6 +949,7 @@ export default function RoomView({
     setModalError(null);
     try {
       const r = await updateDeadline(roomId, creatorToken, { deadline: value });
+      ackRoom(r);
       setRoom((prev) => ({ ...prev, deadline: r.deadline }));
       setShowDeadlineModal(false);
       // 마감일 바뀐 직후 결과/방 정보 동기화
@@ -943,7 +968,7 @@ export default function RoomView({
     setBusy(true);
     setModalError(null);
     try {
-      await confirmDate(roomId, creatorToken, confirmTarget.dateId);
+      ackRoom(await confirmDate(roomId, creatorToken, confirmTarget.dateId));
       setConfirmTarget(null);
       const fresh = await getRoom(roomId);
       setRoom(fresh);
@@ -961,7 +986,7 @@ export default function RoomView({
     setBusy(true);
     setModalError(null);
     try {
-      await unconfirmDate(roomId, creatorToken);
+      ackRoom(await unconfirmDate(roomId, creatorToken));
       setShowUnconfirm(false);
       const fresh = await getRoom(roomId);
       setRoom(fresh);
@@ -1132,6 +1157,7 @@ export default function RoomView({
     setRegionError(null);
     try {
       const r = await updateRegion(roomId, creatorToken, value);
+      ackRoom(r);
       setRoom((prev) => ({ ...prev, region: r.region }));
     } catch {
       // 셀렉트는 room.region(서버값) 기준 controlled 라 실패 시 자동으로 되돌아간다
@@ -1151,6 +1177,7 @@ export default function RoomView({
       const r = await updateDeadline(roomId, creatorToken, {
         deadline: new Date().toISOString(),
       });
+      ackRoom(r);
       setRoom((prev) => ({ ...prev, deadline: r.deadline }));
       setNow(Date.now());
       setShowDeadlineModal(false);

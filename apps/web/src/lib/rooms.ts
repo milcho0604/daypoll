@@ -37,6 +37,8 @@ export interface RoomResults {
   // 있는 서버 값이라 시계 비교 없이 "내 저장보다 먼저 계산된 결과" 를 가릴 수 있다.
   // 구버전 서버엔 없다.
   seq?: number;
+  // 서버 프로세스 식별자 — 바뀌면(재시작·배포) seq 상태를 버리고 새 스냅샷을 받아들인다.
+  bootId?: string;
   results: DateResult[];
   participantCount: number;
   deadline: string | null;
@@ -97,7 +99,7 @@ export function updateAvailabilities(
   clientToken: string,
   body: UpdateAvailabilitiesRequest,
 ) {
-  return api<{ dateIds: number[]; seq?: number }>(
+  return api<{ dateIds: number[]; seq?: number; bootId?: string }>(
     `/rooms/${roomId}/participants/me/availabilities`,
     {
       method: 'PUT',
@@ -113,7 +115,7 @@ export function setDecline(
   clientToken: string,
   declined: boolean,
 ) {
-  return api<{ declined: boolean; seq?: number }>(
+  return api<{ declined: boolean; seq?: number; bootId?: string }>(
     `/rooms/${roomId}/participants/me/decline`,
     {
       method: 'PUT',
@@ -128,7 +130,7 @@ export function updateDeadline(
   creatorToken: string,
   body: UpdateDeadlineRequest,
 ) {
-  return api<{ deadline: string | null }>(`/rooms/${roomId}/deadline`, {
+  return api<{ deadline: string | null; seq?: number; bootId?: string }>(`/rooms/${roomId}/deadline`, {
     method: 'PATCH',
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body,
@@ -141,7 +143,7 @@ export function confirmDate(
   creatorToken: string,
   dateId: number,
 ) {
-  return api<{ confirmedDateId: number; confirmedDate: string }>(
+  return api<{ confirmedDateId: number; confirmedDate: string; seq?: number; bootId?: string }>(
     `/rooms/${roomId}/confirm`,
     {
       method: 'POST',
@@ -153,7 +155,7 @@ export function confirmDate(
 
 // 확정 해제 (방장 전용).
 export function unconfirmDate(roomId: string, creatorToken: string) {
-  return api<{ confirmedDateId: null }>(`/rooms/${roomId}/confirm`, {
+  return api<{ confirmedDateId: null; seq?: number; bootId?: string }>(`/rooms/${roomId}/confirm`, {
     method: 'DELETE',
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
   });
@@ -169,7 +171,7 @@ export function updateRegion(
   region: RegionCode | null,
 ) {
   const body: UpdateRegionRequest = { region };
-  return api<{ region: RegionCode | null }>(`/rooms/${roomId}/region`, {
+  return api<{ region: RegionCode | null; seq?: number; bootId?: string }>(`/rooms/${roomId}/region`, {
     method: 'PATCH',
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body,
@@ -196,7 +198,7 @@ export function addPlace(
   clientToken: string,
   body: AddPlaceRequest,
 ) {
-  return api<{ placeId: number; seq?: number }>(`/rooms/${roomId}/places`, {
+  return api<{ placeId: number; seq?: number; bootId?: string }>(`/rooms/${roomId}/places`, {
     method: 'POST',
     headers: { [HEADER_CLIENT_TOKEN]: clientToken },
     body,
@@ -209,7 +211,7 @@ export function deletePlace(
   placeId: number,
   tokens: { clientToken?: string; creatorToken?: string },
 ) {
-  return api<{ deleted: true; seq?: number }>(`/rooms/${roomId}/places/${placeId}`, {
+  return api<{ deleted: true; seq?: number; bootId?: string }>(`/rooms/${roomId}/places/${placeId}`, {
     method: 'DELETE',
     headers: {
       ...(tokens.clientToken ? { [HEADER_CLIENT_TOKEN]: tokens.clientToken } : {}),
@@ -227,7 +229,7 @@ export function setPlaceVote(
   placeId: number,
   on: boolean,
 ) {
-  return api<{ placeId: number; voted: boolean; seq?: number }>(
+  return api<{ placeId: number; voted: boolean; seq?: number; bootId?: string }>(
     `/rooms/${roomId}/places/${placeId}/vote`,
     {
       method: on ? 'PUT' : 'DELETE',
@@ -241,7 +243,7 @@ export function confirmPlace(
   creatorToken: string,
   placeId: number,
 ) {
-  return api<{ confirmedPlaceId: number; seq?: number }>(`/rooms/${roomId}/place-confirm`, {
+  return api<{ confirmedPlaceId: number; seq?: number; bootId?: string }>(`/rooms/${roomId}/place-confirm`, {
     method: 'POST',
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body: { placeId },
@@ -249,7 +251,7 @@ export function confirmPlace(
 }
 
 export function unconfirmPlace(roomId: string, creatorToken: string) {
-  return api<{ confirmedPlaceId: null; seq?: number }>(`/rooms/${roomId}/place-confirm`, {
+  return api<{ confirmedPlaceId: null; seq?: number; bootId?: string }>(`/rooms/${roomId}/place-confirm`, {
     method: 'DELETE',
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
   });
@@ -262,7 +264,7 @@ export function updatePlace(
   tokens: { clientToken?: string; creatorToken?: string },
   body: AddPlaceRequest,
 ) {
-  return api<{ placeId: number; seq?: number }>(`/rooms/${roomId}/places/${placeId}`, {
+  return api<{ placeId: number; seq?: number; bootId?: string }>(`/rooms/${roomId}/places/${placeId}`, {
     method: 'PATCH',
     headers: {
       ...(tokens.clientToken ? { [HEADER_CLIENT_TOKEN]: tokens.clientToken } : {}),

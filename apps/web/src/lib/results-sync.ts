@@ -32,13 +32,21 @@ export function sameNumberSet(a: ReadonlySet<number>, b: ReadonlySet<number>) {
 export function mergeResultsIntoRoom(
   prev: RoomDetail,
   r: RoomResults,
-  guards: { keepDates: boolean; keepPlaces: boolean },
+  guards: { keepDates: boolean; keepPlaces: boolean; keepRoomState?: boolean },
 ): RoomDetail {
   const next: RoomDetail = {
     ...prev,
     participantCount: r.participantCount,
-    deadline: r.deadline,
-    region: r.region,
+    // 마감·지역·확정은 내가(또는 방 이벤트로) 방금 바꾼 값을 낡은 결과가 되돌리지 못하게
+    ...(guards.keepRoomState
+      ? {}
+      : {
+          deadline: r.deadline,
+          region: r.region,
+          confirmedDateId: r.confirmedDateId,
+          confirmedDate: r.confirmedDate,
+          confirmedAt: r.confirmedAt,
+        }),
     ...(guards.keepDates
       ? {}
       : {
@@ -55,28 +63,70 @@ export function mergeResultsIntoRoom(
           confirmedPlaceId: r.confirmedPlaceId ?? null,
           confirmedPlaceAt: r.confirmedPlaceAt ?? null,
         }),
-    confirmedDateId: r.confirmedDateId,
-    confirmedDate: r.confirmedDate,
-    confirmedAt: r.confirmedAt,
   };
   return deepEqual(prev, next) ? prev : next;
 }
 
 // 서버 순번(seq)으로 결과의 신선도를 판단한다 — 클라이언트·서버 시계는 비교하지 않는다.
-// - 내 쓰기 응답이 준 seq(ack) 보다 작은 seq 의 결과는 그 쓰기를 담고 있지 않다.
-//   그 결과로 내가 방금 저장한 부분을 덮으면 표가 잠깐 되돌아 보이므로 그 부분은 건너뛴다
+// - 내 쓰기 응답(또는 방 상태 이벤트)이 준 seq(ack) 보다 작은 seq 의 결과는 그 쓰기를
+//   담고 있지 않다. 그 결과로 방금 바꾼 부분을 덮으면 되돌아 보이므로 그 부분은 건너뛴다
 //   (그 쓰기의 push 가 곧 더 큰 seq 로 따라온다).
 // - 이미 반영한 결과보다 작은 seq 는 더 낡은 스냅샷이라 통째로 버린다.
+// - bootId(서버 프로세스)가 바뀌면 seq 는 서로 비교할 수 없다 — 상태를 비우고 받아들인다.
 // seq 가 없으면(구버전 서버) 판단하지 않는다.
+export interface SeqState {
+  boot: string | null;
+  applied: number;
+  ackDates: number;
+  ackPlaces: number;
+  ackRoom: number;
+}
+
+export function newSeqState(): SeqState {
+  return { boot: null, applied: 0, ackDates: 0, ackPlaces: 0, ackRoom: 0 };
+}
+
+export function resetSeqState(state: SeqState, boot: string | null = null) {
+  state.boot = boot;
+  state.applied = 0;
+  state.ackDates = 0;
+  state.ackPlaces = 0;
+  state.ackRoom = 0;
+}
+
+function adoptBoot(state: SeqState, bootId: string | undefined) {
+  if (bootId && state.boot !== bootId) resetSeqState(state, bootId);
+}
+
+export type AckKind = 'dates' | 'places' | 'room';
+
+// 내 쓰기 응답(또는 방 상태 이벤트)의 seq 를 기록한다.
+export function recordAck(
+  state: SeqState,
+  kind: AckKind,
+  stamp: { seq?: number; bootId?: string },
+) {
+  if (stamp.seq == null) return;
+  adoptBoot(state, stamp.bootId);
+  const key =
+    kind === 'dates' ? 'ackDates' : kind === 'places' ? 'ackPlaces' : 'ackRoom';
+  state[key] = Math.max(state[key], stamp.seq);
+}
+
 export function judgeResultsSeq(
   seq: number | undefined,
-  state: { applied: number; ackDates: number; ackPlaces: number },
-): { drop: boolean; staleDates: boolean; stalePlaces: boolean } {
-  if (seq == null) return { drop: false, staleDates: false, stalePlaces: false };
+  bootId: string | undefined,
+  state: SeqState,
+): { drop: boolean; staleDates: boolean; stalePlaces: boolean; staleRoom: boolean } {
+  if (seq == null) {
+    return { drop: false, staleDates: false, stalePlaces: false, staleRoom: false };
+  }
+  adoptBoot(state, bootId);
   return {
     drop: seq < state.applied,
     staleDates: seq < state.ackDates,
     stalePlaces: seq < state.ackPlaces,
+    staleRoom: seq < state.ackRoom,
   };
 }
 

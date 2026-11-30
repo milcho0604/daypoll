@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { BOOT_ID } from '../src/realtime/realtime.gateway';
 import { RoomsService } from '../src/rooms/rooms.service';
 import { closeTestPool, resetDb } from './setup';
 
@@ -10,7 +11,11 @@ import { closeTestPool, resetDb } from './setup';
 // (탭마다 GET /results 를 다시 부르던 걸 없애는 변경. 이벤트 이름과 roomId 는 그대로.)
 interface ResultsEvent {
   roomId: string;
-  results?: Record<string, unknown> & { seq: number };
+  results?: {
+    seq: number;
+    bootId: string;
+    results: { votes: number }[];
+  } & Record<string, unknown>;
   refreshMe?: boolean;
 }
 
@@ -421,4 +426,138 @@ describe('realtime results push e2e', () => {
     await sleep(500);
     expect(events).toHaveLength(0);
   });
+
+  it('bootId: 결과·스냅샷·쓰기 응답이 같은 값을 쓴다 (재시작 감지용)', async () => {
+    const { roomId, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    const events = await listen(roomId, true);
+    await waitFor(() => events.some((e) => e.results));
+    const boot = events[0].results!.bootId;
+    expect(typeof boot).toBe('string');
+    expect(boot.length).toBeGreaterThan(8);
+    const w = await putVotes(roomId, a.token, [dateIds[0]]).expect(200);
+    expect(w.body.bootId).toBe(boot);
+    expect((await getResults(roomId)).bootId).toBe(boot);
+  });
+
+  it('확정·해제·마감·지역 변경도 seq 를 올리고 결과 push 를 예약한다 (응답·이벤트에 seq)', async () => {
+    const { roomId, creator, dateIds } = await makeRoom();
+    await join(roomId, '민수');
+    const events = await listen(roomId);
+    const roomEvents: Record<string, { seq?: number; bootId?: string }[]> = {};
+    for (const name of [
+      'room:confirmed',
+      'room:deadline_updated',
+      'room:region_updated',
+    ]) {
+      roomEvents[name] = [];
+      sockets[sockets.length - 1].on(name, (p) => roomEvents[name].push(p));
+    }
+    await sleep(300);
+    events.length = 0;
+
+    const check = async (
+      label: string,
+      res: { body: { seq: number; bootId: string } },
+      eventName: string,
+    ) => {
+      expect(typeof res.body.seq).toBe('number');
+      expect(res.body.bootId).toBe(BOOT_ID);
+      void label;
+      await waitFor(() =>
+        roomEvents[eventName].some((e) => e.seq === res.body.seq),
+      );
+      // 이어서 오는 push 는 이 변경 이후에 계산돼 seq 가 같거나 크고, 변경을 담고 있다
+      await waitFor(() =>
+        events.some((e) => (e.results?.seq ?? 0) >= res.body.seq),
+      );
+      return events.find((e) => (e.results?.seq ?? 0) >= res.body.seq)!
+        .results!;
+    };
+
+    const c = await request(baseUrl)
+      .post(`/rooms/${roomId}/confirm`)
+      .set('x-creator-token', creator)
+      .send({ dateId: dateIds[0] })
+      .expect(201);
+    let snap = await check('confirm', c, 'room:confirmed');
+    expect((snap as { confirmedDateId?: number }).confirmedDateId).toBe(
+      dateIds[0],
+    );
+
+    events.length = 0;
+    const u = await request(baseUrl)
+      .delete(`/rooms/${roomId}/confirm`)
+      .set('x-creator-token', creator)
+      .expect(200);
+    expect(u.body.seq).toBeGreaterThan(c.body.seq);
+    snap = await check('unconfirm', u, 'room:confirmed');
+    expect(
+      (snap as { confirmedDateId?: number | null }).confirmedDateId,
+    ).toBeNull();
+
+    events.length = 0;
+    const dl = new Date(Date.now() + 86_400_000).toISOString();
+    const d = await request(baseUrl)
+      .patch(`/rooms/${roomId}/deadline`)
+      .set('x-creator-token', creator)
+      .send({ deadline: dl })
+      .expect(200);
+    expect(d.body.seq).toBeGreaterThan(u.body.seq);
+    snap = await check('deadline', d, 'room:deadline_updated');
+    expect((snap as { deadline?: string }).deadline).toBe(dl);
+
+    events.length = 0;
+    const ad = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const a = await request(baseUrl)
+      .patch(`/admin/rooms/${roomId}/deadline`)
+      .set('x-admin-token', process.env.ADMIN_TOKEN as string)
+      .send({ deadline: ad })
+      .expect(200);
+    expect(a.body.seq).toBeGreaterThan(d.body.seq);
+    snap = await check('admin deadline', a, 'room:deadline_updated');
+    expect((snap as { deadline?: string }).deadline).toBe(ad);
+
+    events.length = 0;
+    const rg = await request(baseUrl)
+      .patch(`/rooms/${roomId}/region`)
+      .set('x-creator-token', creator)
+      .send({ region: 'seoul' })
+      .expect(200);
+    expect(rg.body.seq).toBeGreaterThan(a.body.seq);
+    await check('region', rg, 'room:region_updated');
+  }, 20000);
+
+  it('같은 소켓·방의 join 반복은 2초에 스냅샷 한 번 (첫 join 은 항상)', async () => {
+    const { roomId } = await makeRoom();
+    const events = await listen(roomId, true);
+    await waitFor(() => events.length >= 1);
+    const s = sockets[sockets.length - 1];
+    await s.emitWithAck('room:join', { roomId });
+    await s.emitWithAck('room:join', { roomId });
+    await sleep(500);
+    expect(events).toHaveLength(1); // 연달아 join 해도 추가 스냅샷 없음
+    await sleep(1700);
+    await s.emitWithAck('room:join', { roomId });
+    await waitFor(() => events.length >= 2);
+    expect(events).toHaveLength(2); // 2초 뒤 join 은 다시 받는다
+  }, 15000);
+
+  it('계산이 멈춰도 5초 뒤 roomId 신호만 보내고, 이후 push 는 다시 돈다', async () => {
+    const { roomId, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    const events = await listen(roomId);
+    await sleep(400);
+    events.length = 0;
+    jest
+      .spyOn(RoomsService.prototype, 'getResults')
+      .mockImplementationOnce(() => new Promise(() => undefined)); // 영영 안 끝남
+    await putVotes(roomId, a.token, [dateIds[0]]).expect(200);
+    await waitFor(() => events.length > 0, 8000);
+    expect(events[0]).toEqual({ roomId }); // 타임아웃 폴백
+    // running 이 풀렸으니 다음 변경은 정상 push
+    events.length = 0;
+    await putVotes(roomId, a.token, [dateIds[1]]).expect(200);
+    await waitFor(() => events.some((e) => e.results));
+  }, 20000);
 });

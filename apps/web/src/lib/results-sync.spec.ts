@@ -3,6 +3,9 @@ import type { RoomDetail } from '@whenever/shared';
 import {
   deepEqual,
   judgeResultsSeq,
+  newSeqState,
+  recordAck,
+  resetSeqState,
   mergeResultsIntoRoom,
   nextDeadlineTickDelay,
   sameNumberSet,
@@ -121,73 +124,132 @@ describe('mergeResultsIntoRoom', () => {
 });
 
 describe('judgeResultsSeq — 서버 순번으로 신선도 판단 (시계 비교 없음)', () => {
-  const st = (applied: number, ackDates = 0, ackPlaces = 0) => ({
+  const st = (applied: number, ackDates = 0, ackPlaces = 0, ackRoom = 0) => ({
+    boot: 'A' as string | null,
     applied,
     ackDates,
     ackPlaces,
+    ackRoom,
   });
 
   it('seq 가 없으면(구버전 서버) 아무것도 막지 않는다', () => {
-    expect(judgeResultsSeq(undefined, st(100, 100, 100))).toEqual({
+    expect(judgeResultsSeq(undefined, undefined, st(100, 100, 100, 100))).toEqual({
       drop: false,
       staleDates: false,
       stalePlaces: false,
+      staleRoom: false,
     });
   });
 
-  it('이미 반영한 것보다 낡은 스냅샷은 통째로 버린다 (같은 seq 는 허용)', () => {
-    expect(judgeResultsSeq(99, st(100)).drop).toBe(true);
-    expect(judgeResultsSeq(100, st(100)).drop).toBe(false);
-    expect(judgeResultsSeq(101, st(100)).drop).toBe(false);
+  it('같은 bootId 에서 이미 반영한 것보다 낡은 스냅샷은 통째로 버린다 (같은 seq 는 허용)', () => {
+    expect(judgeResultsSeq(99, 'A', st(100)).drop).toBe(true);
+    expect(judgeResultsSeq(100, 'A', st(100)).drop).toBe(false);
+    expect(judgeResultsSeq(101, 'A', st(100)).drop).toBe(false);
+  });
+
+  it('bootId 가 바뀌면 seq 가 더 작아도 받아들이고 상태를 비운다 (배포·시계 역행)', () => {
+    const state = st(5_000, 5_000, 5_000, 5_000);
+    const v = judgeResultsSeq(10, 'B', state);
+    expect(v).toEqual({
+      drop: false,
+      staleDates: false,
+      stalePlaces: false,
+      staleRoom: false,
+    });
+    expect(state).toMatchObject({ boot: 'B', applied: 0, ackDates: 0, ackRoom: 0 });
+    // 새 boot 에서는 다시 순서 판단이 선다
+    state.applied = 10;
+    expect(judgeResultsSeq(9, 'B', state).drop).toBe(true);
+  });
+
+  it('소켓 재연결 때 상태를 비우면 작은 seq 의 스냅샷도 받아들인다', () => {
+    const state = st(5_000, 5_000);
+    resetSeqState(state);
+    expect(judgeResultsSeq(10, 'B', state).drop).toBe(false);
+    expect(state.boot).toBe('B');
   });
 
   it('내 쓰기 ack(T) 보다 먼저 계산된 결과는 그 부분만 건너뛰고, T 이상이면 정상 반영', () => {
     const T = 500;
-    expect(judgeResultsSeq(T - 1, st(0, T, 0))).toMatchObject({
+    expect(judgeResultsSeq(T - 1, 'A', st(0, T, 0))).toMatchObject({
       drop: false,
       staleDates: true,
       stalePlaces: false,
     });
-    expect(judgeResultsSeq(T, st(0, T, 0)).staleDates).toBe(false);
-    expect(judgeResultsSeq(T - 1, st(0, 0, T))).toMatchObject({
+    expect(judgeResultsSeq(T, 'A', st(0, T, 0)).staleDates).toBe(false);
+    expect(judgeResultsSeq(T - 1, 'A', st(0, 0, T))).toMatchObject({
       staleDates: false,
       stalePlaces: true,
     });
+    expect(judgeResultsSeq(T - 1, 'A', st(0, 0, 0, T)).staleRoom).toBe(true);
+  });
+
+  it('recordAck: 종류별로 가장 큰 seq 만 남기고, 다른 bootId 의 ack 는 상태를 갈아엎는다', () => {
+    const state = newSeqState();
+    recordAck(state, 'dates', { seq: 10, bootId: 'A' });
+    recordAck(state, 'dates', { seq: 7, bootId: 'A' });
+    recordAck(state, 'room', { seq: 12, bootId: 'A' });
+    expect(state).toMatchObject({ boot: 'A', ackDates: 10, ackRoom: 12 });
+    recordAck(state, 'places', { seq: 3, bootId: 'B' });
+    expect(state).toMatchObject({ boot: 'B', ackDates: 0, ackRoom: 0, ackPlaces: 3 });
+    recordAck(state, 'dates', {}); // 구버전 응답 — 무시
+    expect(state.ackDates).toBe(0);
   });
 
   it('시나리오: 내 표 저장 ack(T) 뒤에 T-ε 로 계산된 push 가 늦게 와도 내 표가 안 되돌아간다', () => {
     const T = 1000;
-    // 내가 3번 날짜에 표를 던진 낙관적 화면
     const mine = { id: 7, nickname: '나' };
     const prev = room({
-      results: [
-        { dateId: 1, date: '2026-12-01', votes: 1, voters: [mine] },
-      ],
+      results: [{ dateId: 1, date: '2026-12-01', votes: 1, voters: [mine] }],
     });
-    // T-ε 에 계산된 낡은 push — 내 표가 없다
     const stale = resultsOf(
       room({ results: [{ dateId: 1, date: '2026-12-01', votes: 0, voters: [] }] }),
     );
-    stale.seq = T - 1;
-    const sv = judgeResultsSeq(stale.seq, st(0, T, 0));
+    const state = st(0, T, 0);
+    const sv = judgeResultsSeq(T - 1, 'A', state);
     const kept = mergeResultsIntoRoom(prev, stale, {
       keepDates: sv.staleDates,
       keepPlaces: sv.stalePlaces,
     });
     expect(kept.results[0].votes).toBe(1); // 되돌아가지 않음
-    // T 이후에 계산된 push 는 정상 반영
     const fresh = resultsOf(
       room({
-        results: [{ dateId: 1, date: '2026-12-01', votes: 2, voters: [mine, { id: 8, nickname: '친구' }] }],
+        results: [
+          { dateId: 1, date: '2026-12-01', votes: 2, voters: [mine, { id: 8, nickname: '친구' }] },
+        ],
       }),
     );
-    fresh.seq = T + 3;
-    const fv = judgeResultsSeq(fresh.seq, st(0, T, 0));
+    const fv = judgeResultsSeq(T + 3, 'A', state);
     const applied = mergeResultsIntoRoom(prev, fresh, {
       keepDates: fv.staleDates,
       keepPlaces: fv.stalePlaces,
     });
     expect(applied.results[0].votes).toBe(2);
+  });
+
+  it('시나리오: 확정·마감 ack 뒤 낡은 push 가 와도 확정 배너·마감이 되돌아가지 않는다', () => {
+    const T = 2000;
+    const prev = room({
+      deadline: '2026-12-31T00:00:00.000Z',
+      confirmedDateId: 1,
+      confirmedDate: '2026-12-01',
+      confirmedAt: '2026-11-30T00:00:00.000Z',
+    });
+    const stale = resultsOf(room({ deadline: null, confirmedDateId: null }));
+    stale.participantCount = 9;
+    const state = st(0, 0, 0, T);
+    const v = judgeResultsSeq(T - 1, 'A', state);
+    const kept = mergeResultsIntoRoom(prev, stale, {
+      keepDates: v.staleDates,
+      keepPlaces: v.stalePlaces,
+      keepRoomState: v.staleRoom,
+    });
+    expect(kept.confirmedDateId).toBe(1);
+    expect(kept.deadline).toBe('2026-12-31T00:00:00.000Z');
+    expect(kept.participantCount).toBe(9); // 방 상태가 아닌 값은 그대로 반영
+    const v2 = judgeResultsSeq(T, 'A', state);
+    const fresh = mergeResultsIntoRoom(prev, stale, { keepDates: false, keepPlaces: false, keepRoomState: v2.staleRoom });
+    expect(fresh.confirmedDateId).toBeNull();
   });
 });
 

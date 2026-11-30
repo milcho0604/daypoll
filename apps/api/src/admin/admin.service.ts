@@ -357,7 +357,7 @@ export class AdminService {
   async updateRoomDeadline(
     roomId: string,
     deadline: string | null,
-  ): Promise<{ deadline: string | null }> {
+  ): Promise<{ deadline: string | null; seq: number; bootId: string }> {
     const r = await this.pool.query<{ deadline: Date | null }>(
       `SELECT deadline FROM rooms WHERE id = $1`,
       [roomId],
@@ -374,9 +374,9 @@ export class AdminService {
       from: r.rows[0].deadline ? r.rows[0].deadline.toISOString() : null,
       to: deadline,
     });
-    this.realtime.emitDeadlineUpdated(roomId, deadline);
+    const st = this.realtime.emitDeadlineUpdated(roomId, deadline);
     this.realtime.emitAdminEvent('deadline_updated', { roomId, deadline });
-    return { deadline };
+    return { deadline, ...st };
   }
 
   async kickParticipant(

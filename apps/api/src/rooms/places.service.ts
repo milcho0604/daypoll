@@ -15,7 +15,7 @@ import { PG_POOL } from '../database/database.module';
 import { withTransaction } from '../common/db.helpers';
 import { normalizePlaceUrl } from '../common/place-url';
 import { secureEquals } from '../common/secure-compare';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimeGateway, stamp } from '../realtime/realtime.gateway';
 import type { AddPlaceDto } from './dto/place.dto';
 
 export interface PlaceSnapshot {
@@ -124,7 +124,7 @@ export class PlacesService {
     roomId: string,
     clientToken: string | undefined,
     dto: AddPlaceDto,
-  ): Promise<{ placeId: number; seq: number }> {
+  ): Promise<{ placeId: number; seq: number; bootId: string }> {
     if (!clientToken) throw new ForbiddenException('client token required');
     const url = normalizePlaceUrl(dto.url);
     const name = dto.name.trim();
@@ -168,7 +168,7 @@ export class PlacesService {
     // 올린 사람 👍 가 같이 켜진다 — 같은 사람의 다른 기기는 /me 를 다시 받아야 한다.
     const seq = this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     this.realtime.emitAdminEvent('place_added', { roomId, nickname, name });
-    return { placeId, seq };
+    return { placeId, ...stamp(seq) };
   }
 
   // 후보 삭제 — 등록자 본인 또는 방장. 그 후보에 던진 다른 사람 표도 같이 사라진다.
@@ -177,7 +177,7 @@ export class PlacesService {
     placeId: number,
     clientToken: string | undefined,
     creatorToken: string | undefined,
-  ): Promise<{ deleted: true; seq: number }> {
+  ): Promise<{ deleted: true; seq: number; bootId: string }> {
     if (!clientToken && !creatorToken) {
       throw new ForbiddenException('token required');
     }
@@ -195,7 +195,7 @@ export class PlacesService {
     });
     // 지워진 후보에 던진 모두의 👍 가 사라진다 — 열린 탭마다 내 👍(/me)도 다시 받는다.
     const seq = this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
-    return { deleted: true, seq };
+    return { deleted: true, ...stamp(seq) };
   }
 
   // 후보 수정 — 등록자 본인 또는 방장. 오타 하나 고치려고 지웠다 다시 올리면
@@ -206,7 +206,7 @@ export class PlacesService {
     clientToken: string | undefined,
     creatorToken: string | undefined,
     dto: AddPlaceDto,
-  ): Promise<{ placeId: number; seq: number }> {
+  ): Promise<{ placeId: number; seq: number; bootId: string }> {
     if (!clientToken && !creatorToken) {
       throw new ForbiddenException('token required');
     }
@@ -237,7 +237,7 @@ export class PlacesService {
       );
     });
     const seq = this.realtime.emitResultsUpdated(roomId);
-    return { placeId, seq };
+    return { placeId, ...stamp(seq) };
   }
 
   // 👍 켜기/끄기. PUT = "표 있음" 보장, DELETE = "표 없음" 보장 (멱등).
@@ -246,7 +246,7 @@ export class PlacesService {
     placeId: number,
     clientToken: string | undefined,
     on: boolean,
-  ): Promise<{ placeId: number; voted: boolean; seq: number }> {
+  ): Promise<{ placeId: number; voted: boolean; seq: number; bootId: string }> {
     if (!clientToken) throw new ForbiddenException('client token required');
     await withTransaction(this.pool, async (c) => {
       await lockPlacesWritable(c, roomId);
@@ -272,7 +272,7 @@ export class PlacesService {
     });
     // 같은 사람의 다른 기기에서 누른 👍 는 /me 로만 알 수 있다.
     const seq = this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
-    return { placeId, voted: on, seq };
+    return { placeId, voted: on, ...stamp(seq) };
   }
 
   // 장소 확정 (방장). 날짜 확정과 같은 규칙 — 마감이 지나도 확정할 수 있다.
@@ -281,7 +281,7 @@ export class PlacesService {
     roomId: string,
     creatorToken: string | undefined,
     placeId: number,
-  ): Promise<{ confirmedPlaceId: number; seq: number }> {
+  ): Promise<{ confirmedPlaceId: number; seq: number; bootId: string }> {
     if (!creatorToken) throw new ForbiddenException('creator token required');
     const name = await withTransaction(this.pool, async (c) => {
       const room = await lockRoom(c, roomId);
@@ -307,13 +307,13 @@ export class PlacesService {
     });
     const seq = this.realtime.emitResultsUpdated(roomId);
     this.realtime.emitAdminEvent('place_confirmed', { roomId, name });
-    return { confirmedPlaceId: placeId, seq };
+    return { confirmedPlaceId: placeId, ...stamp(seq) };
   }
 
   async unconfirm(
     roomId: string,
     creatorToken: string | undefined,
-  ): Promise<{ confirmedPlaceId: null; seq: number }> {
+  ): Promise<{ confirmedPlaceId: null; seq: number; bootId: string }> {
     if (!creatorToken) throw new ForbiddenException('creator token required');
     await withTransaction(this.pool, async (c) => {
       const room = await lockRoom(c, roomId);
@@ -327,7 +327,7 @@ export class PlacesService {
       );
     });
     const seq = this.realtime.emitResultsUpdated(roomId);
-    return { confirmedPlaceId: null, seq };
+    return { confirmedPlaceId: null, ...stamp(seq) };
   }
 }
 

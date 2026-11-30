@@ -83,7 +83,7 @@ async function assertDeclineWritable(
 import { newToken } from '../common/ids';
 import { hashPin, verifyPin } from '../common/pin';
 import { secureEquals } from '../common/secure-compare';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimeGateway, stamp } from '../realtime/realtime.gateway';
 
 // advisory lock 키공간 구분용 네임스페이스(첫 번째 int4). 두 인자 형태는 한 인자(bigint) 형태와
 // 서로 다른 공간이라 e2e 직렬화 락 같은 다른 잠금과 안 겹친다. 잠금 순서는 항상 닉네임 → 방.
@@ -566,7 +566,7 @@ export class ParticipantsService {
     roomId: string,
     clientToken: string | undefined,
     dateIds: number[],
-  ): Promise<{ dateIds: number[]; seq: number }> {
+  ): Promise<{ dateIds: number[]; seq: number; bootId: string }> {
     if (!clientToken) {
       throw new ForbiddenException('client token required');
     }
@@ -648,7 +648,7 @@ export class ParticipantsService {
         count: filtered.length,
       });
     }
-    return { dateIds: filtered, seq };
+    return { dateIds: filtered, ...stamp(seq) };
   }
 
   // 사람 단위 불참 토글. declined=true 면 가능 날짜를 전부 비운다(참석 안 하니까).
@@ -656,7 +656,7 @@ export class ParticipantsService {
     roomId: string,
     clientToken: string | undefined,
     declined: boolean,
-  ): Promise<{ declined: boolean; seq: number }> {
+  ): Promise<{ declined: boolean; seq: number; bootId: string }> {
     if (!clientToken) {
       throw new ForbiddenException('client token required');
     }
@@ -704,7 +704,7 @@ export class ParticipantsService {
       roomId,
       nickname,
     });
-    return { declined, seq };
+    return { declined, ...stamp(seq) };
   }
 
   async removeByCreator(
