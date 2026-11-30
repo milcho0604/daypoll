@@ -48,10 +48,11 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigin.split(',').map((s) => s.trim()),
     credentials: true,
-    // preflight(OPTIONS) 결과를 브라우저가 10분 캐시. 없으면 Chrome 기본 5초라
+    // preflight(OPTIONS) 결과를 브라우저가 2시간 캐시(Chrome 상한 7200초, Safari 는 10분으로 깎는다).
+    // 없으면 Chrome 기본 5초라
     // x-client-token 이 붙는 호출(내 표·투표 저장)마다 OPTIONS 왕복이 반복됐다.
     // 해외 POP 을 도는 회선(HKG/LAX)에선 왕복 하나가 150~800ms 라 체감이 크다.
-    maxAge: 600,
+    maxAge: 7200,
   });
 
   // 5xx 만 Sentry 로 보고하고 응답은 Nest 기본 모양 그대로 (SENTRY_DSN 없으면 no-op).
