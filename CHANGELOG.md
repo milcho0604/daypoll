@@ -10,7 +10,7 @@
 ## [Unreleased]
 
 ### 운영
-- CI/배포·컨테이너 보강 — 서드파티 액션을 커밋 SHA 로 고정, 워크플로 토큰 권한 최소화(`contents: read`), 배포 SSH 호스트 키 검증(`SSH_KNOWN_HOSTS`)과 실패 로그를 공개 Actions 대신 맥미니 파일로, API 컨테이너 읽기 전용 파일시스템·메모리/프로세스 상한, 이미지(postgres·backup·node) 다이제스트 고정 + Dependabot docker 갱신, API 이미지 앱 파일 root 소유, `.gitignore` 에 `.env.*`·`*.bak` 추가
+- CI/배포·컨테이너 보강 — 배포 키를 정해진 명령 3개로만 묶는 ssh 관문, 서드파티 액션을 커밋 SHA 로 고정, 워크플로 토큰 권한 최소화(`contents: read`), 배포 SSH 호스트 키 검증(`SSH_KNOWN_HOSTS`)과 실패 로그를 공개 Actions 대신 맥미니 파일로, API 컨테이너 읽기 전용 파일시스템·메모리/프로세스 상한, 이미지(postgres·backup·node) 다이제스트 고정 + Dependabot docker 갱신, API 이미지 앱 파일 root 소유, `.gitignore` 에 `.env.*`·`*.bak` 추가 ([#116](https://github.com/milcho0604/daypoll/pull/116))
 
 ## [2.2.0] - 2026-11-21
 
