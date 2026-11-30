@@ -1,11 +1,12 @@
 import { ValidationPipe } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { HttpAdapterHost, NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
+import { SentryExceptionFilter } from './common/sentry.filter';
 import { initSentry, Sentry } from './sentry';
 
-// Nest 모든 미캐치 예외를 Sentry 로 전송.
-// 4xx 클라이언트 에러는 정상 흐름이라 제외 — 5xx 와 unhandled 만.
+// 요청 중 터진 5xx 는 전역 필터(SentryExceptionFilter), 프로세스 레벨 unhandled 는 아래 핸들러가 Sentry 로 전송.
+// 4xx 클라이언트 에러는 정상 흐름이라 제외.
 initSentry();
 
 async function bootstrap() {
@@ -47,11 +48,17 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigin.split(',').map((s) => s.trim()),
     credentials: true,
-    // preflight(OPTIONS) 결과를 브라우저가 10분 캐시. 없으면 Chrome 기본 5초라
+    // preflight(OPTIONS) 결과를 브라우저가 2시간 캐시(Chrome 상한 7200초, Safari 는 10분으로 깎는다).
+    // 없으면 Chrome 기본 5초라
     // x-client-token 이 붙는 호출(내 표·투표 저장)마다 OPTIONS 왕복이 반복됐다.
     // 해외 POP 을 도는 회선(HKG/LAX)에선 왕복 하나가 150~800ms 라 체감이 크다.
-    maxAge: 600,
+    maxAge: 7200,
   });
+
+  // 5xx 만 Sentry 로 보고하고 응답은 Nest 기본 모양 그대로 (SENTRY_DSN 없으면 no-op).
+  app.useGlobalFilters(
+    new SentryExceptionFilter(app.get(HttpAdapterHost).httpAdapter),
+  );
 
   app.useGlobalPipes(
     new ValidationPipe({

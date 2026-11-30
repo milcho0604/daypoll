@@ -113,4 +113,3 @@ export default async function RoomPage({
 
   return <RoomView roomId={id} initial={room} />;
 }
-
