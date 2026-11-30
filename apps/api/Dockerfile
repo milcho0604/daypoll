@@ -10,7 +10,7 @@
 # 올릴 때는 `docker buildx imagetools inspect node:24-slim` 의 새 다이제스트로 교체 (Dependabot docker 항목이 제안).
 
 # ---------- builder ----------
-FROM node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS builder
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS builder
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 RUN corepack enable
@@ -34,7 +34,7 @@ RUN pnpm --filter @whenever/shared build \
  && pnpm --filter @whenever/api build
 
 # ---------- runner ----------
-FROM node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS runner
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runner
 ENV NODE_ENV=production
 RUN corepack enable
 WORKDIR /repo

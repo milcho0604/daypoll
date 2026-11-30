@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { Pool } from 'pg';
 import type {
@@ -20,19 +21,28 @@ import { withTransaction } from '../common/db.helpers';
 import { newRoomId, newToken } from '../common/ids';
 import { normalizePlaceUrl } from '../common/place-url';
 import { secureEquals } from '../common/secure-compare';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import {
+  BOOT_ID,
+  currentChangeSeq,
+  RealtimeGateway,
+} from '../realtime/realtime.gateway';
 import type { CreateRoomDto } from './dto/create-room.dto';
 import { PlacesService, type PlaceSnapshot } from './places.service';
 import { WeatherService } from './weather.service';
 
 @Injectable()
-export class RoomsService {
+export class RoomsService implements OnModuleInit {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly realtime: RealtimeGateway,
     private readonly weather: WeatherService,
     private readonly places: PlacesService,
   ) {}
+
+  // 소켓 결과 push 가 계산을 맡길 곳 — 공개 GET /results 와 똑같은 값을 쓴다.
+  onModuleInit() {
+    this.realtime.setResultsProvider((roomId) => this.getResults(roomId));
+  }
 
   async create(dto: CreateRoomDto): Promise<CreateRoomResponse> {
     // 생성 시점에 이미 지난 마감일이면 만들자마자 잠긴 방이 되므로 거부.
@@ -172,6 +182,10 @@ export class RoomsService {
 
   async getResults(roomId: string): Promise<
     {
+      // 계산을 시작한 시점의 변경 순번 — 이 순번 이하의 쓰기는 모두 커밋된 뒤라 결과에 들어 있다.
+      seq: number;
+      // 서버 프로세스 식별자 — 바뀌면(재시작) 클라이언트가 seq 상태를 버린다.
+      bootId: string;
       results: DateResult[];
       participantCount: number;
       deadline: string | null;
@@ -182,6 +196,8 @@ export class RoomsService {
       confirmedAt: string | null;
     } & PlaceSnapshot
   > {
+    // 쿼리를 보내기 전에 읽는다 — 이 값 이하 순번의 쓰기는 이미 커밋돼 있다.
+    const seq = currentChangeSeq();
     // 폴링·소켓 push 마다 불리는 가장 잦은 조회 — getDetail 과 같은 이유로 병렬.
     const [roomRes, partCountRes, results, declined, places] =
       await Promise.all([
@@ -214,6 +230,8 @@ export class RoomsService {
         ? (results.find((r) => r.dateId === confirmedDateId)?.date ?? null)
         : null;
     return {
+      seq,
+      bootId: BOOT_ID,
       results,
       participantCount: Number(partCountRes.rows[0].c),
       deadline: row.deadline ? row.deadline.toISOString() : null,
@@ -283,7 +301,12 @@ export class RoomsService {
     roomId: string,
     creatorToken: string | undefined,
     dateId: number,
-  ): Promise<{ confirmedDateId: number; confirmedDate: string }> {
+  ): Promise<{
+    confirmedDateId: number;
+    confirmedDate: string;
+    seq: number;
+    bootId: string;
+  }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -309,7 +332,7 @@ export class RoomsService {
       [dateId, roomId],
     );
     const confirmedDate = dateRes.rows[0].the_date;
-    this.realtime.emitConfirmed(roomId, {
+    const st = this.realtime.emitConfirmed(roomId, {
       confirmedDateId: dateId,
       confirmedDate,
     });
@@ -317,14 +340,14 @@ export class RoomsService {
       roomId,
       date: confirmedDate,
     });
-    return { confirmedDateId: dateId, confirmedDate };
+    return { confirmedDateId: dateId, confirmedDate, ...st };
   }
 
   // 확정 해제 — 방장이 되돌린다. 투표가 다시 열린다.
   async unconfirm(
     roomId: string,
     creatorToken: string | undefined,
-  ): Promise<{ confirmedDateId: null }> {
+  ): Promise<{ confirmedDateId: null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -340,19 +363,19 @@ export class RoomsService {
       `UPDATE rooms SET confirmed_date_id = NULL, confirmed_at = NULL WHERE id = $1`,
       [roomId],
     );
-    this.realtime.emitConfirmed(roomId, {
+    const st = this.realtime.emitConfirmed(roomId, {
       confirmedDateId: null,
       confirmedDate: null,
     });
     this.realtime.emitAdminEvent('room_unconfirmed', { roomId });
-    return { confirmedDateId: null };
+    return { confirmedDateId: null, ...st };
   }
 
   async updateDeadline(
     roomId: string,
     creatorToken: string | undefined,
     deadline: string | null,
-  ): Promise<{ deadline: string | null }> {
+  ): Promise<{ deadline: string | null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -370,8 +393,8 @@ export class RoomsService {
       deadline,
       roomId,
     ]);
-    this.realtime.emitDeadlineUpdated(roomId, deadline);
-    return { deadline };
+    const st = this.realtime.emitDeadlineUpdated(roomId, deadline);
+    return { deadline, ...st };
   }
 
   // 개설자가 방 생성 후 지역(날씨)을 켜거나 끄거나 바꾼다. creator_token 인증은 마감일과 동일.
@@ -379,7 +402,7 @@ export class RoomsService {
     roomId: string,
     creatorToken: string | undefined,
     region: RegionCode | null,
-  ): Promise<{ region: RegionCode | null }> {
+  ): Promise<{ region: RegionCode | null; seq: number; bootId: string }> {
     if (!creatorToken) {
       throw new ForbiddenException('creator token required');
     }
@@ -398,8 +421,8 @@ export class RoomsService {
       roomId,
     ]);
     // 이미 방을 열어둔 참여자들도 새로고침 없이 날씨 카드가 뜨거나 사라지게.
-    this.realtime.emitRegionUpdated(roomId, region);
-    return { region };
+    const st = this.realtime.emitRegionUpdated(roomId, region);
+    return { region, ...st };
   }
 
   // 방의 후보날짜 중 예보 범위(약 16일) 안에 드는 날의 날씨. 지역 미설정이면 빈 결과.

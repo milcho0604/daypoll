@@ -43,7 +43,7 @@ export default function RecoverModal({
         <h3 className="text-base font-semibold">내 투표 불러오기</h3>
         <p className="mt-1 text-xs text-zinc-500">
           {needsNickname
-            ? '같은 비밀번호를 쓴 친구가 여러 명이에요. 닉네임도 같이 알려주세요.'
+            ? '닉네임도 같이 알려주세요.'
             : '처음 들어올 때 정한 비밀번호 4자리를 넣으면, 그때 고른 날짜를 그대로 불러와요.'}
         </p>
         <p className="mt-2 text-[11px] text-zinc-400">
