@@ -81,7 +81,7 @@ jobs:
 
       # 항상 실행 — 만료 여부와 무관하게 "지금 언제 만료되는지" 를 이슈 한 곳에 남긴다.
       - name: Upsert status issue
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TLS_DAYS: ${{ steps.tls.outputs.days }}
           TLS_EXPIRY: ${{ steps.tls.outputs.expiry }}
@@ -144,7 +144,7 @@ jobs:
 
       - name: Open or update alert issue
         if: steps.tls.outputs.days < 30 || steps.web.outputs.min_days < 30 || steps.ts.outputs.days < 30
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TLS_DAYS: ${{ steps.tls.outputs.days }}
           TLS_EXPIRY: ${{ steps.tls.outputs.expiry }}
@@ -210,7 +210,7 @@ jobs:
 
       - name: Close alert if everything is healthy
         if: steps.tls.outputs.days >= 30 && steps.web.outputs.min_days >= 30 && steps.ts.outputs.days >= 30
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { data: issues } = await github.rest.issues.listForRepo({
