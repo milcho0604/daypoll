@@ -17,24 +17,23 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
   moilga-deploy)
     # 같은 시각 배포 두 개가 한 폴더를 덮어쓰지 않게 잠근다(mkdir 은 원자적; macOS 엔 flock 없음).
     # 키가 새어 배포를 연달아 부르는 경우도 여기서 하나씩만 돈다.
-    LOCK="$HOME/.moilga-deploy.lock"   # 막히면: rm -rf ~/.moilga-deploy.lock
-    # 잠금 폴더 안에 주인 PID 를 적는다. 주인이 죽었으면(SIGKILL·재부팅) 이름 바꾸기(원자적)로
-    # 한 프로세스만 회수한다 — 둘이 동시에 회수해 같이 진행하는 경쟁을 막는다.
-    if ! mkdir "$LOCK" 2>/dev/null; then
-      owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+    LOCK="$HOME/.moilga-deploy.lock"   # 막히면: rm -f ~/.moilga-deploy.lock
+    # 잠금 = 주인 PID 를 가리키는 심볼릭 링크 하나. ln -s 는 원자적이라 "잠금은 생겼는데 PID 는
+    # 아직 안 적힌" 틈이 없다. 주인이 죽었으면(SIGKILL·재부팅) 이름 바꾸기(원자적)로 한 프로세스만 회수.
+    if ! ln -s "$$" "$LOCK" 2>/dev/null; then
+      owner=$(readlink "$LOCK" 2>/dev/null || true)
       if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
         echo "moilga-deploy-gate: 다른 배포가 진행 중 (pid $owner)" >&2; exit 75
       fi
-      if mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && mkdir "$LOCK" 2>/dev/null; then
+      if mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && ln -s "$$" "$LOCK" 2>/dev/null; then
         rm -rf "$LOCK.stale.$$"
       else
-        echo "moilga-deploy-gate: 잠금 회수 실패 — 막히면 rm -rf $LOCK" >&2; exit 75
+        echo "moilga-deploy-gate: 잠금 회수 실패 — 막히면 rm -f $LOCK" >&2; exit 75
       fi
     fi
-    echo $$ > "$LOCK/pid"
     SRC="$HOME/.moilga-deploy-src"
     # 어디서 실패해도(git fetch 포함) .env.prod 사본이 든 임시 폴더와 잠금을 남기지 않는다
-    trap 'cd "$HOME"; rm -rf "$SRC" "$LOCK"' EXIT
+    trap 'cd "$HOME"; rm -rf "$SRC"; rm -f "$LOCK"' EXIT
     cd "$REPO"
     git fetch origin main --prune
     # 운영자 작업 체크아웃도 최대한 origin/main 으로 맞춘다 — 실패해도 배포엔 영향 없음

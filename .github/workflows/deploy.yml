@@ -33,6 +33,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Tailscale up (ephemeral)
         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3.3.0
@@ -67,7 +68,7 @@ jobs:
         run: |
           # 배포 키는 맥미니 authorized_keys 에서 deploy/ssh-gate/moilga-deploy-gate.sh 로만 묶여 있다
           # (셸 불가). 실제 배포 절차는 그 스크립트에 있다 — 절차를 바꾸면 그 파일을 고치고 맥미니에 재설치.
-          ssh -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" moilga-deploy
+          ssh -o ConnectTimeout=15 -o BatchMode=yes "$SSH_USER@$SSH_HOST" moilga-deploy
 
       - name: Verify health
         env:
@@ -75,7 +76,7 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
         run: |
           for i in $(seq 1 30); do
-            if ssh "$SSH_USER@$SSH_HOST" moilga-health; then
+            if ssh -o ConnectTimeout=10 -o BatchMode=yes "$SSH_USER@$SSH_HOST" moilga-health; then
               echo "api healthy"
               exit 0
             fi
@@ -84,6 +85,6 @@ jobs:
           echo "api did not become healthy in 60s" >&2
           # 컨테이너 로그에는 요청 경로·IP 등이 섞일 수 있고 이 레포는 공개라 Actions 로그에
           # 그대로 찍으면 안 된다. 맥미니 안의 파일로만 남기고 경로만 알린다.
-          LOG_FILE=$(ssh "$SSH_USER@$SSH_HOST" moilga-save-failure-log) || LOG_FILE="(로그 저장 실패)"
+          LOG_FILE=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$SSH_USER@$SSH_HOST" moilga-save-failure-log) || LOG_FILE="(로그 저장 실패)"
           echo "배포 실패 로그는 맥미니에 저장했습니다: $LOG_FILE" >&2
           exit 1
