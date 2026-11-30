@@ -65,36 +65,9 @@ jobs:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
         run: |
-          ssh -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" bash -s <<'EOF'
-          set -euo pipefail
-          # ssh non-interactive 쉘 은 PATH 가 최소라 docker-compose(/usr/local/bin) 미인식.
-          export PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin
-
-          REPO=/Volumes/milcho_ex/project/whenever
-          cd "$REPO"
-          git fetch origin main --prune
-
-          # 운영자 작업 체크아웃도 최대한 origin/main 으로 맞춘다 — 실패해도 배포엔
-          # 영향 없음(아래 빌드는 working tree 가 아니라 깨끗한 커밋 스냅샷을 쓴다).
-          git merge --ff-only origin/main \
-            || echo "[deploy] checkout ff 스킵 (working tree dirty) — 빌드는 clean archive 사용"
-
-          # ── 깨끗한 커밋 스냅샷을 빌드 ────────────────────────────────
-          # 예전엔 working tree 를 통째로 빌드해서, 커밋 안 된 오타/쓰레기 한 글자만
-          # 있어도 배포가 깨졌다(2026-07-19 ㅂ 오타 사건). origin/main 을 git archive 로
-          # 풀어 **커밋된 것만** 빌드한다. compose 의 `name: moilga` 덕분에 다른
-          # 디렉터리에서 up 해도 같은 컨테이너/볼륨을 타겟한다.
-          SRC="$HOME/.moilga-deploy-src"
-          rm -rf "$SRC"; mkdir -p "$SRC"
-          git archive origin/main | tar -x -C "$SRC"
-          # gitignore 라 archive 에 없는 운영 시크릿만 복사해 넣는다.
-          cp "$REPO/.env.prod" "$SRC/.env.prod"
-
-          cd "$SRC"
-          docker-compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
-
-          rm -rf "$SRC"
-          EOF
+          # 배포 키는 맥미니 authorized_keys 에서 deploy/ssh-gate/moilga-deploy-gate.sh 로만 묶여 있다
+          # (셸 불가). 실제 배포 절차는 그 스크립트에 있다 — 절차를 바꾸면 그 파일을 고치고 맥미니에 재설치.
+          ssh -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" moilga-deploy
 
       - name: Verify health
         env:
@@ -102,7 +75,7 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
         run: |
           for i in $(seq 1 30); do
-            if ssh "$SSH_USER@$SSH_HOST" 'curl -fsS http://localhost:3001/health >/dev/null'; then
+            if ssh "$SSH_USER@$SSH_HOST" moilga-health; then
               echo "api healthy"
               exit 0
             fi
@@ -111,7 +84,6 @@ jobs:
           echo "api did not become healthy in 60s" >&2
           # 컨테이너 로그에는 요청 경로·IP 등이 섞일 수 있고 이 레포는 공개라 Actions 로그에
           # 그대로 찍으면 안 된다. 맥미니 안의 파일로만 남기고 경로만 알린다.
-          # (스택은 임시 디렉터리에서 프로젝트명 moilga 로 빌드되므로 compose -f 대신 docker logs 사용)
-          LOG_FILE=$(ssh "$SSH_USER@$SSH_HOST" 'export PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin; umask 077; d="$HOME/Library/Logs/moilga"; mkdir -p "$d"; f="$d/deploy-failure-$(date +%Y%m%d-%H%M%S).log"; docker logs --tail 200 moilga-api > "$f" 2>&1; echo "$f"') || LOG_FILE="(로그 저장 실패)"
+          LOG_FILE=$(ssh "$SSH_USER@$SSH_HOST" moilga-save-failure-log) || LOG_FILE="(로그 저장 실패)"
           echo "배포 실패 로그는 맥미니에 저장했습니다: $LOG_FILE" >&2
           exit 1
