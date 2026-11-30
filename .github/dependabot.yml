@@ -1,0 +1,27 @@
+version: 2
+updates:
+  # docker-compose.prod.yml 의 postgres·backup 이미지(태그@sha256 다이제스트) 갱신 제안.
+  # Postgres 메이저(16 → 17)는 데이터 디렉터리 마이그레이션이 필요하므로 자동 제안에서 뺀다.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: prodrigestivill/postgres-backup-local
+        update-types: ["version-update:semver-major"]
+  # apps/api/Dockerfile 의 베이스 이미지(node:24-slim@sha256:...) 갱신 제안.
+  # node 는 24 LTS 고정(engines 24.x) — 메이저 올리기는 사람이 결정한다.
+  - package-ecosystem: docker
+    directory: /apps/api
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+  # 워크플로의 액션은 커밋 SHA 로 고정했다 — 새 버전이 나오면 SHA 와 버전 주석을 함께 올리는 PR 을 받는다.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

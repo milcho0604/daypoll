@@ -5,11 +5,16 @@
 #   cp .env.prod.example .env.prod   # 값 채우기 (.env.prod 는 커밋 금지)
 #   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 
+# 이미지는 태그 + 다이제스트(멀티아키 index)로 고정 — 태그가 바뀌어도 받는 바이트는 같다.
+# 올릴 때는 `docker buildx imagetools inspect <이미지:태그>` 로 새 다이제스트를 확인해 교체
+# (.github/dependabot.yml 의 docker-compose 항목이 주 1회 갱신 PR 을 제안).
+# 자원 상한(mem_limit·pids_limit)은 실측 사용량의 3배 이상으로 잡았다(2026-11-30 기준 값은 각 서비스 주석).
+
 name: moilga
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     container_name: moilga-postgres
     restart: unless-stopped
     security_opt:
@@ -18,6 +23,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-whenever}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env.prod}
       POSTGRES_DB: ${POSTGRES_DB:-whenever}
+    # 실측 35MiB·프로세스 6개 — 메모리는 1g(shared_buffers 기본 128MB + 연결당 여유),
+    # pids 는 max_connections(100) + 백그라운드 프로세스를 넉넉히 덮는 512.
+    mem_limit: 1g
+    pids_limit: 512
     volumes:
       - pgdata:/var/lib/postgresql/data
     # 호스트 노출 없음. 백업/유지보수는 `docker exec moilga-postgres ...` 로 충분하며,
@@ -45,6 +54,14 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # 런타임에 디스크로 쓰는 것이 없다(마이그레이션·서버 모두 읽기만) → 루트 파일시스템 읽기 전용.
+    # Node/라이브러리가 임시 파일을 만들 때를 대비한 /tmp 만 메모리 tmpfs 로 연다.
+    # 실측 244MiB·프로세스 12개 → 메모리 768m(약 3배), pids 256.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 768m
+    pids_limit: 256
     environment:
       API_PORT: 3001
       DATABASE_URL: postgres://${POSTGRES_USER:-whenever}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-whenever}
@@ -59,11 +76,14 @@ services:
   # 일일 DB 백업 — 컨테이너 안 cron 으로 외장 디스크에 .sql.gz 저장.
   # macOS launchd / TCC 의존성 제거. Docker 죽으면 백업도 멈춤 (일관됨).
   backup:
-    image: prodrigestivill/postgres-backup-local:16
+    image: prodrigestivill/postgres-backup-local:16@sha256:a0103fbce0c48ccc7693ddbb2a2bfa733048db845354f635efef9e4566de185d
     container_name: moilga-backup
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    # 실측 5MiB·프로세스 10개 → 256m / 64.
+    mem_limit: 256m
+    pids_limit: 64
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,11 +102,14 @@ services:
   # 오래된 방 정리 — 매일 한 번 rooms 테이블에서 created_at 가 임계일 지난 행 DELETE.
   # CASCADE 로 room_dates / participants / availabilities 자동 정리.
   cleanup:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     container_name: moilga-cleanup
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    # 실측 2MiB·프로세스 2개 → 256m / 64.
+    mem_limit: 256m
+    pids_limit: 64
     depends_on:
       postgres:
         condition: service_healthy

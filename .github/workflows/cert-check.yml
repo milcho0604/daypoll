@@ -22,7 +22,7 @@ jobs:
       issues: write
     env:
       # TS_AUTHKEY 는 deploy.yml 의 ssh 우회(ephemeral Tailnet 노드) 용으로만 유지.
-      TS_AUTHKEY_EXPIRY: '2026-12-05'
+      TS_AUTHKEY_EXPIRY: '2027-01-13'  # 2026-10-15 재발급(90일) 기준 추정 — Tailscale 관리 화면 Keys 에서 실제 만료일 확인
       # api: Cloudflare Universal SSL 자동 갱신 (Google Trust Services 발급).
       # web: Vercel 이 Let's Encrypt 로 자동 갱신. 둘 다 손볼 일은 없지만
       # 갱신이 멈추면 그날로 서비스가 죽으니 만료일을 같이 본다.
@@ -81,7 +81,7 @@ jobs:
 
       # 항상 실행 — 만료 여부와 무관하게 "지금 언제 만료되는지" 를 이슈 한 곳에 남긴다.
       - name: Upsert status issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           TLS_DAYS: ${{ steps.tls.outputs.days }}
           TLS_EXPIRY: ${{ steps.tls.outputs.expiry }}
@@ -144,7 +144,7 @@ jobs:
 
       - name: Open or update alert issue
         if: steps.tls.outputs.days < 30 || steps.web.outputs.min_days < 30 || steps.ts.outputs.days < 30
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           TLS_DAYS: ${{ steps.tls.outputs.days }}
           TLS_EXPIRY: ${{ steps.tls.outputs.expiry }}
@@ -210,7 +210,7 @@ jobs:
 
       - name: Close alert if everything is healthy
         if: steps.tls.outputs.days >= 30 && steps.web.outputs.min_days >= 30 && steps.ts.outputs.days >= 30
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const { data: issues } = await github.rest.issues.listForRepo({
