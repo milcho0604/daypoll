@@ -17,7 +17,7 @@ import {
   UpdateRegionRequest,
   Voter,
 } from '@whenever/shared';
-import { api } from './api';
+import { api, IDEMPOTENT_WRITE_TIMEOUT_MS } from './api';
 
 export function createRoom(body: CreateRoomRequest) {
   return api<CreateRoomResponse>('/rooms', { method: 'POST', body });
@@ -71,6 +71,8 @@ export function recoverParticipant(
   return api<JoinRoomResponse>(`/rooms/${roomId}/participants/recover`, {
     method: 'POST',
     body,
+    // PIN 복원은 같은 요청을 다시 보내도 같은 토큰을 돌려준다
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
   });
 }
 
@@ -103,6 +105,7 @@ export function updateAvailabilities(
     `/rooms/${roomId}/participants/me/availabilities`,
     {
       method: 'PUT',
+      timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
       headers: { [HEADER_CLIENT_TOKEN]: clientToken },
       body,
     },
@@ -119,6 +122,7 @@ export function setDecline(
     `/rooms/${roomId}/participants/me/decline`,
     {
       method: 'PUT',
+      timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
       headers: { [HEADER_CLIENT_TOKEN]: clientToken },
       body: { declined },
     },
@@ -132,6 +136,7 @@ export function updateDeadline(
 ) {
   return api<{ deadline: string | null; seq?: number; bootId?: string }>(`/rooms/${roomId}/deadline`, {
     method: 'PATCH',
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body,
   });
@@ -147,6 +152,7 @@ export function confirmDate(
     `/rooms/${roomId}/confirm`,
     {
       method: 'POST',
+      timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
       headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
       body: { dateId },
     },
@@ -157,6 +163,7 @@ export function confirmDate(
 export function unconfirmDate(roomId: string, creatorToken: string) {
   return api<{ confirmedDateId: null; seq?: number; bootId?: string }>(`/rooms/${roomId}/confirm`, {
     method: 'DELETE',
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
   });
 }
@@ -173,6 +180,7 @@ export function updateRegion(
   const body: UpdateRegionRequest = { region };
   return api<{ region: RegionCode | null; seq?: number; bootId?: string }>(`/rooms/${roomId}/region`, {
     method: 'PATCH',
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body,
   });
@@ -233,6 +241,7 @@ export function setPlaceVote(
     `/rooms/${roomId}/places/${placeId}/vote`,
     {
       method: on ? 'PUT' : 'DELETE',
+      timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
       headers: { [HEADER_CLIENT_TOKEN]: clientToken },
     },
   );
@@ -245,6 +254,7 @@ export function confirmPlace(
 ) {
   return api<{ confirmedPlaceId: number; seq?: number; bootId?: string }>(`/rooms/${roomId}/place-confirm`, {
     method: 'POST',
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
     body: { placeId },
   });
@@ -253,6 +263,7 @@ export function confirmPlace(
 export function unconfirmPlace(roomId: string, creatorToken: string) {
   return api<{ confirmedPlaceId: null; seq?: number; bootId?: string }>(`/rooms/${roomId}/place-confirm`, {
     method: 'DELETE',
+    timeoutMs: IDEMPOTENT_WRITE_TIMEOUT_MS,
     headers: { [HEADER_CREATOR_TOKEN]: creatorToken },
   });
 }

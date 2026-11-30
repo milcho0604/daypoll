@@ -13,6 +13,11 @@ export interface ApiOptions {
   revalidate?: number;
   // 디테일/결과 페이지에서 SSR 시 fetch 실패해도 페이지가 깨지지 않게 throw 옵션
   signal?: AbortSignal;
+  // 이 시간(ms) 안에 응답이 끝나지 않으면 끊고 ApiTimeoutError. **다시 보내도 결과가 같은
+  // 요청(멱등)에만** 호출부가 명시한다 — 서버가 이미 처리했는데 응답만 늦은 경우 사용자가
+  // 다시 시도해도 안전해야 한다(입장·방 생성·후보 추가/삭제·강퇴는 중복·404 가 생겨 제외).
+  // 서버(SSR)는 안 줘도 SERVER_FETCH_TIMEOUT_MS 가 기본 적용된다.
+  timeoutMs?: number;
 }
 
 export class ApiError extends Error {
@@ -76,34 +81,50 @@ function cacheOptions(opts: ApiOptions): RequestInit & { next?: { revalidate: nu
   return opts.cache ? { cache: opts.cache } : {};
 }
 
-// 시간 제한 — 호출자가 signal 을 안 줬을 때만.
-// - 서버(SSR): 모든 호출 4초. 못 받으면 호출부 catch 가 "서버 점검 중" 화면을 그린다.
-// - 브라우저의 쓰기(POST/PUT/PATCH/DELETE): 10초. API 가 멈추면 "저장 중…" 이 영영
-//   안 풀리던 걸 기존 실패·다시 시도 화면으로 보낸다. 조회(GET)는 폴링이 다음 주기에
-//   다시 하니 건드리지 않는다.
-export const BROWSER_WRITE_TIMEOUT_MS = 10000;
+// 멱등 쓰기에 호출부가 명시하는 브라우저 제한 시간. API 가 멈추면 "저장 중…" 이 영영
+// 안 풀리던 걸 기존 실패·다시 시도 화면으로 보낸다.
+export const IDEMPOTENT_WRITE_TIMEOUT_MS = 10000;
 
-function timeoutSignal(ms: number): AbortSignal {
-  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
-  // 오래된 브라우저(Safari 16 미만 등)
-  const ctrl = new AbortController();
-  setTimeout(
-    () => ctrl.abort(new DOMException('timeout', 'TimeoutError')),
-    ms,
-  );
-  return ctrl.signal;
-}
-
-function defaultSignal(method: string): AbortSignal | undefined {
-  if (typeof window === 'undefined') {
-    return timeoutSignal(SERVER_FETCH_TIMEOUT_MS);
+// 직접 만든 타이머로 끊는다(AbortSignal.timeout 이 없는 Safari 15 이하에서도 같은 길).
+// 시간 초과인지는 에러 이름이 아니라 이 플래그로 판단한다. 호출자가 준 signal 은 그대로
+// 이어 받아, 그쪽이 끊으면 예전처럼 AbortError 가 된다.
+function withTimeout(opts: ApiOptions) {
+  const ms =
+    opts.timeoutMs ??
+    (typeof window === 'undefined' && !opts.signal
+      ? SERVER_FETCH_TIMEOUT_MS
+      : undefined);
+  if (ms == null) {
+    return {
+      signal: opts.signal,
+      timedOut: () => false,
+      clear: () => {},
+    };
   }
-  return method === 'GET' ? undefined : timeoutSignal(BROWSER_WRITE_TIMEOUT_MS);
+  const ctrl = new AbortController();
+  let fired = false;
+  const timer = setTimeout(() => {
+    fired = true;
+    ctrl.abort();
+  }, ms);
+  const onCallerAbort = () => ctrl.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) ctrl.abort();
+    else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    timedOut: () => fired,
+    clear: () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
 }
 
 // 응답이 시간 안에 안 온 경우. 화면에 그대로 보여도 되는 한국어 문구를 message 로 둔다
-// (영어 "signal timed out" 이 새지 않게). 서버가 요청을 이미 처리했을 수도 있어
-// 문구는 "다시 시도" 를 권한다 — 같은 저장을 다시 보내도 결과는 같다(멱등).
+// (영어 "signal timed out" 이 새지 않게). 서버가 요청을 이미 처리했을 수도 있지만
+// timeoutMs 는 다시 보내도 안전한 요청에만 쓰므로 "다시 시도" 를 권해도 된다.
 export class ApiTimeoutError extends Error {
   constructor() {
     super('서버 응답이 너무 늦어요. 잠시 후 다시 시도해주세요.');
@@ -112,51 +133,60 @@ export class ApiTimeoutError extends Error {
 }
 
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
-  let res: Response;
-  const method = opts.method ?? 'GET';
+  const limit = withTimeout(opts);
   try {
-    // Content-Type 은 본문이 있을 때만. GET 에까지 application/json 을 붙이면
-    // "simple request" 조건이 깨져 브라우저가 매 GET 앞에 OPTIONS(preflight)를
-    // 보낸다 — 결과 폴링·날씨·헬스 전부 왕복 2배였다 (CDP 로 실측).
-    // x-client-token 이 붙는 요청은 여전히 preflight 되지만, API 쪽
-    // Access-Control-Max-Age(2시간, 브라우저 상한에 따라 최대) 로 가끔만 보낸다.
-    res = await fetch(`${BASE_URL}${path}`, {
-      method,
-      headers: {
-        ...(opts.body != null ? { 'Content-Type': 'application/json' } : {}),
-        ...(opts.headers ?? {}),
-      },
-      body: opts.body != null ? JSON.stringify(opts.body) : undefined,
-      ...cacheOptions(opts),
-      signal: opts.signal ?? defaultSignal(method),
-    });
+    let res: Response;
+    try {
+      // Content-Type 은 본문이 있을 때만. GET 에까지 application/json 을 붙이면
+      // "simple request" 조건이 깨져 브라우저가 매 GET 앞에 OPTIONS(preflight)를
+      // 보낸다 — 결과 폴링·날씨·헬스 전부 왕복 2배였다 (CDP 로 실측).
+      // x-client-token 이 붙는 요청은 여전히 preflight 되지만, API 쪽
+      // Access-Control-Max-Age(2시간, 브라우저 상한에 따라 최대) 로 가끔만 보낸다.
+      res = await fetch(`${BASE_URL}${path}`, {
+        method: opts.method ?? 'GET',
+        headers: {
+          ...(opts.body != null ? { 'Content-Type': 'application/json' } : {}),
+          ...(opts.headers ?? {}),
+        },
+        body: opts.body != null ? JSON.stringify(opts.body) : undefined,
+        ...cacheOptions(opts),
+        signal: limit.signal,
+      });
+    } catch (err) {
+      // 호출자 abort 는 사용자가 화면을 떠났거나 컴포넌트가 언마운트된 것 — 장애 아님.
+      if (limit.timedOut() || (err as Error)?.name !== 'AbortError') {
+        notifyServerReachable(false);
+      }
+      throw err;
+    }
+    // HTTP 응답을 받았다는 것 자체가 도달 성공. 단 게이트웨이 계열은 백엔드 다운.
+    notifyServerReachable(!UNREACHABLE_STATUSES.has(res.status));
+    if (!res.ok) {
+      // 본문은 딱 한 번만 읽는다. res.json() 이 실패한 뒤 res.text() 를 부르면
+      // 스트림이 이미 소비돼 "Body is unusable" TypeError 가 나고, 그게 ApiError
+      // 대신 밖으로 새어 호출부의 `err instanceof ApiError` 판정을 통째로 무너뜨린다.
+      // 백엔드가 Cloudflare Tunnel 뒤에 있어 터널이 끊기면 502/530 에 JSON 이 아닌
+      // HTML 이 오는데, 그게 정확히 이 경로였다.
+      const raw = await res.text().catch(() => '');
+      let payload: unknown = raw;
+      try {
+        payload = raw ? JSON.parse(raw) : null;
+      } catch {
+        // JSON 이 아니면 텍스트 그대로 둔다
+      }
+      throw new ApiError(res.status, payload);
+    }
+    // 본문을 읽는 중에 시간이 지나도 같은 오류 경로(아래 catch)로 간다.
+    return (await res.json()) as T;
   } catch (err) {
-    // abort 는 사용자가 화면을 떠났거나 컴포넌트가 언마운트된 것 — 장애 아님.
-    if ((err as Error)?.name !== 'AbortError') notifyServerReachable(false);
-    // 호출자가 준 signal 이 아니라 우리 타임아웃이 끊은 것 — 한국어 오류로 바꿔 던진다.
-    if ((err as Error)?.name === 'TimeoutError' && !opts.signal) {
+    // 우리 타이머가 끊은 것(헤더 대기·본문 읽기 모두) → 한국어 오류.
+    if (limit.timedOut() && !(err instanceof ApiError)) {
       throw new ApiTimeoutError();
     }
     throw err;
+  } finally {
+    limit.clear();
   }
-  // HTTP 응답을 받았다는 것 자체가 도달 성공. 단 게이트웨이 계열은 백엔드 다운.
-  notifyServerReachable(!UNREACHABLE_STATUSES.has(res.status));
-  if (!res.ok) {
-    // 본문은 딱 한 번만 읽는다. res.json() 이 실패한 뒤 res.text() 를 부르면
-    // 스트림이 이미 소비돼 "Body is unusable" TypeError 가 나고, 그게 ApiError
-    // 대신 밖으로 새어 호출부의 `err instanceof ApiError` 판정을 통째로 무너뜨린다.
-    // 백엔드가 Cloudflare Tunnel 뒤에 있어 터널이 끊기면 502/530 에 JSON 이 아닌
-    // HTML 이 오는데, 그게 정확히 이 경로였다.
-    const raw = await res.text().catch(() => '');
-    let payload: unknown = raw;
-    try {
-      payload = raw ? JSON.parse(raw) : null;
-    } catch {
-      // JSON 이 아니면 텍스트 그대로 둔다
-    }
-    throw new ApiError(res.status, payload);
-  }
-  return (await res.json()) as T;
 }
 
 export const apiBaseUrl = BASE_URL;
