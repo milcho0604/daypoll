@@ -13,6 +13,15 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '2.3.1',
+    date: '2026-11-30',
+    title: '지도 링크 붙여넣기가 더 똑똑해졌어요',
+    items: [
+      '네이버 지도·카카오맵에서 "공유 → 복사" 한 걸 붙여넣으면 가게 이름이랑 링크를 더 정확히 나눠요.',
+      '"스타벅스 을지로3가점", "2층 카페" 처럼 숫자나 지명이 들어간 가게 이름도 그대로 살아요.',
+    ],
+  },
+  {
     version: '2.3.0',
     date: '2026-11-30',
     title: '친구가 투표하면 바로 보여요',

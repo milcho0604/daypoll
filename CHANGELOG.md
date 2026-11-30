@@ -9,6 +9,11 @@
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-11-30
+
+### 수정
+- 지도 앱 공유 글을 붙여넣을 때 가게 이름과 링크를 더 정확히 뽑아요 — 네이버지도·카카오맵 앱의 실제 공유 문구(여러 줄·한 줄로 뭉개진 것·`[지도]` 카드·`| 카카오맵` 같은 제목 꼬리), "스타벅스 을지로3가점"·"미도리스시"·"2층 카페"·"카페 제로 9" 같은 이름을 주소·안내로 착각하던 문제, 대괄호 이름, 상세 주소·전화번호, 스킴 없는 `naver.me/…`·`kko.to/…` 링크, 링크 뒤에 붙은 조사·구두점·중복 링크를 처리하고 `applink.map.kakao.com` 등 카카오 주소를 카카오맵으로 알아봐요 ([#127](https://github.com/milcho0604/daypoll/pull/127))
+
 ## [2.3.0] - 2026-11-30
 
 ### 보안
@@ -229,7 +234,8 @@
 - 마감일, 방장 강퇴, PIN 으로 다른 기기 복원, 결과 캘린더(.ics), 공유 이미지(OG)
 - Socket.IO 실시간 반영, 어드민 페이지
 
-[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/milcho0604/daypoll/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/milcho0604/daypoll/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/milcho0604/daypoll/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/milcho0604/daypoll/compare/v2.0.0...v2.1.0
