@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   clipName,
   hasPlaceLink,
+  isSameMarkerPaste,
   mapSearchLinks,
   nameFromMarkerPaste,
   parsePlaceShare,
@@ -96,6 +97,8 @@ export default function PlaceForm({
         e.preventDefault();
         setName(clipName(picked, PLACE_NAME_MAX));
         setNote('공유 글에서 이름만 뽑았어요. 맞는지 봐주세요');
+      } else if (isSameMarkerPaste(text, name)) {
+        e.preventDefault(); // 같은 공유 글을 또 붙임 — 이름이 겹치지 않게 그대로 둔다
       }
       return;
     }

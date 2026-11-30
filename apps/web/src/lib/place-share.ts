@@ -117,14 +117,15 @@ function linkKey(u: string): string {
 function scanLine(line: string): { links: string[]; rest: string } {
   const links: string[] = [];
   let rest = line.replace(URL_RE, (m) => {
-    const { link, rest: tail } = splitShortLink(cleanUrl(m));
+    const { link } = splitShortLink(cleanUrl(m));
     links.push(link);
-    return ` ${tail} `;
+    // 단축 링크 코드 뒤에 붙어 온 글("…/abc에서", "…/abc입니다")은 문장 조각이라 이름 후보로 돌려주지 않는다.
+    return ' ';
   });
   rest = rest.replace(SCHEMELESS_RE, (_m, pre: string, _open: string, url: string) => {
-    const { link, rest: tail } = splitShortLink(`https://${cleanUrl(url)}`);
+    const { link } = splitShortLink(`https://${cleanUrl(url)}`);
     links.push(link);
-    return `${pre} ${tail} `;
+    return `${pre} `;
   });
   return { links, rest };
 }
@@ -135,7 +136,12 @@ const MAX_INPUT = 2000;
 
 // 입력 전처리 — 폭 없는 문자(붙여넣기에 딸려오는 ZWSP·BOM)가 링크·이름을 깨지 않게.
 function normalizeInput(text: string): string {
-  return text.slice(0, MAX_INPUT * 2).replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').slice(0, MAX_INPUT);
+  const t = text.slice(0, MAX_INPUT * 2).replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+  if (t.length <= MAX_INPUT) return t;
+  // 상한에서 잘렸으면 마지막 공백 뒤 토막(잘린 링크·낱말)은 버린다 — 깨진 링크가 들어가지 않게.
+  const cut = t.slice(0, MAX_INPUT);
+  const ws = cut.search(/\s\S*$/);
+  return ws >= 0 ? cut.slice(0, ws) : '';
 }
 
 // 이름 길이 제한 — 코드포인트 단위로 자르되(이모지가 반쪽이 되지 않게) 서버가 세는
@@ -164,10 +170,11 @@ const SIDO_SRC =
 // 당구·항구·낚시·장군 …)을 행정구역으로 보면 이름이 잘린다. 그래서
 //  - 두 글자는 중·동·서·남·북구 만 (친구·식구·입구·출구·가구·문구·야구·당구·항구·장군·스시·낚시 는 두 글자)
 //  - 세 글자 이상은 2~5자 한글 + 시|군|구, 단 아래 예외 낱말로 끝나면 제외
-//    (진짜 구 이름이 예외 낱말로 끝나는 서대문구·동대문구·분당구 는 따로 허용)
+//    (진짜 시·군·구 이름이 예외 낱말로 끝나는 서대문구·동대문구·분당구·기장군·남해군 은 따로 허용 —
+//     전국 시·군·구 중 예외 낱말로 끝나는 건 이 다섯뿐)
 const NOT_DISTRICT =
   '스시|친구|식구|입구|출구|가구|문구|야구|당구|항구|낚시|장군|육군|해군|공군|국군';
-const DISTRICT_SRC = `(?:[중동서남북]구|서대문구|동대문구|분당구|(?![가-힣]*(?:${NOT_DISTRICT})(?=\\s|$|[(,]))[가-힣]{2,5}[시군구])(?=\\s|$|[(,])`;
+const DISTRICT_SRC = `(?:[중동서남북]구|서대문구|동대문구|분당구|기장군|남해군|(?![가-힣]*(?:${NOT_DISTRICT})(?=\\s|$|[(,]))[가-힣]{2,5}[시군구])(?=\\s|$|[(,])`;
 
 // 번지 숫자 — 뒤가 공백·끝·괄호·쉼표여야 한다. "3가점", "2호점" 의 숫자는 번지가 아니다.
 const NUM_SRC = '(?:산\\s*|지하\\s*)?\\d+(?:-\\d+)?(?=\\s|$|[(,])';
@@ -296,6 +303,14 @@ export function hasShareMarker(text: string): boolean {
 // 링크 없이 앱 표지만 있는 붙여넣기("[지도] 가게") — 붙인 글만으로 이름을 뽑는다.
 // 칸에 이미 있는 글과 합쳐 읽으면 기존 글이 첫 줄이 돼 붙인 글이 사라진다.
 // 뽑을 게 없거나 지금 이름과 같으면 null — 호출한 쪽이 기본 붙여넣기를 그대로 둔다.
+// 표지만 있는 붙여넣기인데 뽑힌 이름이 지금 이름과 같은지 — 같은 공유 글을 두 번 붙여도
+// 이름이 겹치지("노가리집 노가리집") 않게, 호출한 쪽은 기본 붙여넣기를 막고 아무것도 안 바꾼다.
+export function isSameMarkerPaste(pasted: string, currentName: string): boolean {
+  if (hasPlaceLink(pasted) || !hasShareMarker(pasted)) return false;
+  const name = parsePlaceShare(pasted).name;
+  return !!name && !!currentName.trim() && name === currentName.trim();
+}
+
 export function nameFromMarkerPaste(pasted: string, currentName: string): string | null {
   if (hasPlaceLink(pasted) || !hasShareMarker(pasted)) return null;
   const name = parsePlaceShare(pasted).name;

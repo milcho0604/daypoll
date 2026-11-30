@@ -3,6 +3,7 @@ import {
   clipName,
   hasPlaceLink,
   hasShareMarker,
+  isSameMarkerPaste,
   mapSearchLinks,
   nameFromMarkerPaste,
   parsePlaceShare,
@@ -628,7 +629,7 @@ describe('parsePlaceShare — 링크 경계·성능·이름 길이', () => {
     expect(r.url).toBe('https://naver.me/abc');
     expect(parsePlaceShare('우슬 https://kko.to/AbC_1-2를 보세요').url).toBe('https://kko.to/AbC_1-2');
     expect(parsePlaceShare('naver.me/abc입니다').url).toBe('https://naver.me/abc');
-    expect(parsePlaceShare('https://kko.to/AbC우슬').name).toBe('우슬');
+    expect(parsePlaceShare('https://kko.to/AbC우슬').name).toBeNull();
   });
 
   it('단축 링크라도 쿼리·끝 슬래시는 링크 그대로, 다른 호스트 경로는 건드리지 않는다', () => {
@@ -752,5 +753,34 @@ describe('mapSearchLinks', () => {
   });
   it('빈 이름이면 없음', () => {
     expect(mapSearchLinks('  ')).toEqual([]);
+  });
+});
+
+describe('parsePlaceShare — 2차 리뷰 반영', () => {
+  it.each(['서대문구', '동대문구', '분당구', '기장군', '남해군'])(
+    '이름이 예외 낱말로 끝나는 진짜 시·군·구 %s 는 주소로 본다',
+    (gu) => {
+      const sido = { 서대문구: '서울', 동대문구: '서울', 분당구: '경기 성남시', 기장군: '부산', 남해군: '경남' }[gu];
+      expect(parsePlaceShare(`[카카오맵] 가게 ${sido} ${gu} 어떤로 123 https://kko.to/a`).name).toBe('가게');
+      expect(parsePlaceShare(`[네이버지도]\n${sido} ${gu} 어떤로 123\nhttps://naver.me/a`).name).toBeNull();
+    },
+  );
+  it('기장군·남해군 읍 주소가 이름에 붙지 않는다', () => {
+    expect(parsePlaceShare('[카카오맵] 가게 부산 기장군 기장읍 차성로 123 https://kko.to/a').name).toBe('가게');
+    expect(parsePlaceShare('[카카오맵] 가게 경남 남해군 남해읍 화전로 45 https://kko.to/a').name).toBe('가게');
+  });
+  it('2000자 상한에서 잘린 링크는 버린다', () => {
+    const r = parsePlaceShare('x'.repeat(1990) + ' https://naver.me/abcdefgh12');
+    expect(r.urls).toEqual([]);
+  });
+  it('단축 링크 뒤에 붙은 문장 조각은 이름이 되지 않는다', () => {
+    expect(parsePlaceShare('https://kko.to/abc입니다')).toMatchObject({ url: 'https://kko.to/abc', name: null });
+    expect(parsePlaceShare('https://naver.me/abc에서').url).toBe('https://naver.me/abc');
+  });
+  it('같은 [지도] 글을 다시 붙이면 같은 이름으로 본다', () => {
+    expect(isSameMarkerPaste('[지도] 노가리집', '노가리집')).toBe(true);
+    expect(isSameMarkerPaste('[지도] 노가리집', '을지로')).toBe(false);
+    expect(isSameMarkerPaste('[지도] 노가리집', '')).toBe(false);
+    expect(nameFromMarkerPaste('[지도] 노가리집', '노가리집')).toBeNull();
   });
 });
