@@ -22,6 +22,10 @@ on:
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
+# 기본 토큰 권한은 읽기만 — 이 워크플로는 GitHub API 를 쓰지 않는다(배포는 ssh).
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-production
   cancel-in-progress: false
@@ -31,17 +35,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Tailscale up (ephemeral)
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3.3.0
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
       - name: Setup SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
+          # 호스트 키는 미리 검증해 둔 값(SSH_KNOWN_HOSTS)만 믿는다 — accept-new 는 첫 연결의
+          # 키를 무조건 받아들여, 중간자가 끼어들면 배포 키·명령이 그대로 넘어간다.
+          # 값 만들기: 맥미니 호스트 키를 직접 확인한 뒤 `ssh-keyscan -t ed25519 <SSH_HOST>` 출력을 저장.
+          if [ -z "${SSH_KNOWN_HOSTS//[[:space:]]/}" ]; then
+            echo "::error::SSH_KNOWN_HOSTS 시크릿이 비어 있습니다. 맥미니 호스트 키(ssh-keyscan 출력)를 저장한 뒤 다시 실행하세요." >&2
+            exit 1
+          fi
           mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          # 첫 연결에서 알 수 없는 호스트 키 자동 수락 (Tailscale 안에서만 도달)
-          printf 'StrictHostKeyChecking accept-new\nUserKnownHostsFile %s\n' "$HOME/.ssh/known_hosts" > ~/.ssh/config
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          printf 'StrictHostKeyChecking yes\nUserKnownHostsFile %s\n' "$HOME/.ssh/known_hosts" > ~/.ssh/config
           chmod 600 ~/.ssh/config
 
       - name: Deploy on mac mini
@@ -93,5 +109,9 @@ jobs:
             sleep 2
           done
           echo "api did not become healthy in 60s" >&2
-          ssh "$SSH_USER@$SSH_HOST" 'docker-compose -f /Volumes/milcho_ex/project/whenever/docker-compose.prod.yml logs --tail 50 api' >&2
+          # 컨테이너 로그에는 요청 경로·IP 등이 섞일 수 있고 이 레포는 공개라 Actions 로그에
+          # 그대로 찍으면 안 된다. 맥미니 안의 파일로만 남기고 경로만 알린다.
+          # (스택은 임시 디렉터리에서 프로젝트명 moilga 로 빌드되므로 compose -f 대신 docker logs 사용)
+          LOG_FILE=$(ssh "$SSH_USER@$SSH_HOST" 'export PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin; umask 077; d="$HOME/Library/Logs/moilga"; mkdir -p "$d"; f="$d/deploy-failure-$(date +%Y%m%d-%H%M%S).log"; docker logs --tail 200 moilga-api > "$f" 2>&1; echo "$f"') || LOG_FILE="(로그 저장 실패)"
+          echo "배포 실패 로그는 맥미니에 저장했습니다: $LOG_FILE" >&2
           exit 1

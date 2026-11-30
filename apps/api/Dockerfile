@@ -6,8 +6,11 @@
 #   credential helper(keychain) 호출에서 실패하기 때문.
 #   classic builder 만으로 충분한 단순 Dockerfile 이라 syntax 명시 불필요.
 
+# 베이스 이미지는 다이제스트로 고정(2026-11-30 운영 = node 24.22.1).
+# 올릴 때는 `docker buildx imagetools inspect node:24-slim` 의 새 다이제스트로 교체 (Dependabot docker 항목이 제안).
+
 # ---------- builder ----------
-FROM node:24-slim AS builder
+FROM node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS builder
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 RUN corepack enable
@@ -31,7 +34,7 @@ RUN pnpm --filter @whenever/shared build \
  && pnpm --filter @whenever/api build
 
 # ---------- runner ----------
-FROM node:24-slim AS runner
+FROM node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS runner
 ENV NODE_ENV=production
 RUN corepack enable
 WORKDIR /repo
@@ -40,8 +43,8 @@ WORKDIR /repo
 COPY --from=builder /repo ./
 
 # node:24-slim 이미지에 내장된 비-root 유저(node, uid=1000) 사용.
-# /repo 소유권 이전 후 USER 전환 — runtime 에 root 권한 없음.
-RUN chown -R node:node /repo
+# 앱 파일은 root 소유 그대로 둔다(755/644) — node 유저는 읽고 실행만 하고 못 고친다.
+# 마이그레이션·서버 모두 /repo 에 쓰지 않으므로 chown 불필요 (compose 에서 read_only 로 확인).
 USER node
 
 WORKDIR /repo/apps/api
