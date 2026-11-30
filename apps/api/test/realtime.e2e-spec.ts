@@ -10,9 +10,16 @@ import { closeTestPool, resetDb } from './setup';
 // (탭마다 GET /results 를 다시 부르던 걸 없애는 변경. 이벤트 이름과 roomId 는 그대로.)
 interface ResultsEvent {
   roomId: string;
-  results?: Record<string, unknown>;
+  results?: Record<string, unknown> & { seq: number };
   refreshMe?: boolean;
 }
+
+// seq(계산 시작 시점의 변경 순번)는 계산 때마다 다르다 — 값 비교에서는 뺀다.
+const withoutSeq = (r: unknown) => {
+  const { seq: _seq, ...rest } = r as Record<string, unknown>;
+  void _seq;
+  return rest;
+};
 
 describe('realtime results push e2e', () => {
   let app: INestApplication;
@@ -84,7 +91,7 @@ describe('realtime results push e2e', () => {
   const getResults = async (roomId: string) =>
     (await request(baseUrl).get(`/rooms/${roomId}/results`).expect(200)).body;
 
-  async function listen(roomId: string) {
+  async function listen(roomId: string, keepSnapshot = false) {
     const events: ResultsEvent[] = [];
     const s = io(baseUrl, { transports: ['websocket'], forceNew: true });
     sockets.push(s);
@@ -97,6 +104,11 @@ describe('realtime results push e2e', () => {
       ok: boolean;
     };
     expect(ack.ok).toBe(true);
+    if (!keepSnapshot && roomId !== 'NoSuchRoom1') {
+      // join 직후 이 소켓에만 오는 현재 결과 스냅샷은 걸러낸다(따로 검사).
+      await waitFor(() => events.length > 0);
+      events.length = 0;
+    }
     return events;
   }
 
@@ -119,7 +131,9 @@ describe('realtime results push e2e', () => {
     const last = events[events.length - 1];
     expect(last.roomId).toBe(roomId); // 옛 클라이언트는 roomId 만 보고 다시 조회한다
     expect(last.refreshMe).toBe(false); // 날짜 표는 /me 에 영향 없음
-    expect(last.results).toEqual(await getResults(roomId));
+    expect(withoutSeq(last.results)).toEqual(
+      withoutSeq(await getResults(roomId)),
+    );
     // 공개 GET /results 와 같은 모양 — 토큰 같은 비공개 값이 없다
     const raw = JSON.stringify(last);
     expect(raw).not.toContain(a.token);
@@ -144,7 +158,9 @@ describe('realtime results push e2e', () => {
     expect(spy.mock.calls.length).toBeLessThanOrEqual(2); // 8번 투표 → 많아야 2번 계산
     expect(withResults.length).toBeLessThanOrEqual(2);
     const lastResults = withResults[withResults.length - 1].results;
-    expect(lastResults).toEqual(await getResults(roomId));
+    expect(withoutSeq(lastResults)).toEqual(
+      withoutSeq(await getResults(roomId)),
+    );
     const top = (lastResults as { results: { votes: number }[] }).results[0];
     expect(top.votes).toBe(8);
   });
@@ -269,7 +285,9 @@ describe('realtime results push e2e', () => {
 
     // 매번 실린 결과가 그 시점 GET /results 와 같다
     const last = events[events.length - 1];
-    expect(last.results).toEqual(await getResults(roomId));
+    expect(withoutSeq(last.results)).toEqual(
+      withoutSeq(await getResults(roomId)),
+    );
   }, 20000);
 
   it('계산이 실패하면 예전처럼 roomId 만 보낸다 (클라이언트가 직접 조회)', async () => {
@@ -284,5 +302,123 @@ describe('realtime results push e2e', () => {
     await putVotes(roomId, a.token, [dateIds[0]]).expect(200);
     await waitFor(() => events.length > 0);
     expect(events[0]).toEqual({ roomId });
+  });
+
+  it('쓰기 응답의 seq 이상으로 계산된 push 만 그 쓰기를 담는다 (계산 중에 낀 쓰기는 다음 push 로)', async () => {
+    const { roomId, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    const b = await join(roomId, '지수');
+    const events = await listen(roomId);
+    await sleep(500);
+    events.length = 0;
+
+    // 계산을 일부러 늦게 끝낸다 — 쿼리는 즉시 시작(순번·스냅샷 확정)하고 결과만 지연.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const original = RoomsService.prototype.getResults;
+    jest
+      .spyOn(RoomsService.prototype, 'getResults')
+      .mockImplementation(async function (this: RoomsService, id: string) {
+        const r = await original.call(this, id);
+        await sleep(400);
+        return r;
+      });
+
+    const w1 = await putVotes(roomId, a.token, [dateIds[0]]).expect(200);
+    expect(typeof w1.body.seq).toBe('number');
+    await sleep(300); // 250ms 묶음이 끝나 계산이 시작된 뒤(지연 구간 안)
+    const w2 = await putVotes(roomId, b.token, [dateIds[0]]).expect(200);
+    expect(w2.body.seq).toBeGreaterThan(w1.body.seq);
+
+    await waitFor(() => events.filter((e) => e.results).length >= 2, 5000);
+    const [first, second] = events.filter((e) => e.results);
+    // 첫 push 는 두 번째 쓰기 전에 계산이 시작 → seq 가 w2 보다 작고 w2 표가 없다
+    expect(first.results!.seq).toBeGreaterThanOrEqual(w1.body.seq);
+    expect(first.results!.seq).toBeLessThan(w2.body.seq);
+    const votesOf = (e: ResultsEvent) =>
+      (e.results as { results: { votes: number }[] }).results.find(
+        (r) => r.votes > 0,
+      )?.votes;
+    expect(votesOf(first)).toBe(1);
+    // 둘째는 w2 커밋 뒤에 시작 → seq ≥ w2.seq 이고 w2 를 담는다
+    expect(second.results!.seq).toBeGreaterThanOrEqual(w2.body.seq);
+    expect(votesOf(second)).toBe(2);
+  }, 15000);
+
+  it('모든 쓰기 응답에 seq 가 있고, 이후 push·GET 의 seq 는 그 이상이다', async () => {
+    const { roomId, creator, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    const events = await listen(roomId);
+    await sleep(400);
+    events.length = 0;
+    const place = await request(baseUrl)
+      .post(`/rooms/${roomId}/places`)
+      .set('x-client-token', a.token)
+      .send({ name: '곱창' })
+      .expect(201);
+    expect(typeof place.body.seq).toBe('number');
+    const pv = await request(baseUrl)
+      .delete(`/rooms/${roomId}/places/${place.body.placeId}/vote`)
+      .set('x-client-token', a.token)
+      .expect(200);
+    const dec = await request(baseUrl)
+      .put(`/rooms/${roomId}/participants/me/decline`)
+      .set('x-client-token', a.token)
+      .send({ declined: true })
+      .expect(200);
+    const conf = await request(baseUrl)
+      .post(`/rooms/${roomId}/place-confirm`)
+      .set('x-creator-token', creator)
+      .send({ placeId: place.body.placeId })
+      .expect(201);
+    for (const r of [pv, dec, conf]) expect(typeof r.body.seq).toBe('number');
+    expect(conf.body.seq).toBeGreaterThan(dec.body.seq);
+    expect((await getResults(roomId)).seq).toBeGreaterThanOrEqual(
+      conf.body.seq,
+    );
+    await waitFor(() =>
+      events.some((e) => (e.results?.seq ?? 0) >= conf.body.seq),
+    );
+    void dateIds;
+  });
+
+  it('room:join 하면 그 소켓에만 현재 결과를 한 번 보낸다', async () => {
+    const { roomId, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    await putVotes(roomId, a.token, [dateIds[0]]).expect(200);
+    await sleep(100);
+
+    const early = await listen(roomId); // 먼저 와 있던 소켓(스냅샷은 걸러짐)
+    await sleep(500);
+    const earlyBefore = early.length;
+
+    const late = await listen(roomId, true); // 나중에 들어온 소켓
+    await waitFor(() => late.some((e) => e.results));
+    expect(late).toHaveLength(1);
+    expect(late[0].roomId).toBe(roomId);
+    expect(late[0].refreshMe).toBe(false);
+    expect(withoutSeq(late[0].results)).toEqual(
+      withoutSeq(await getResults(roomId)),
+    );
+    expect(typeof late[0].results!.seq).toBe('number');
+    await sleep(400);
+    expect(early).toHaveLength(earlyBefore); // 기존 소켓에는 안 간다
+  });
+
+  it('join 전에 일어난 변경도 join 스냅샷에 들어 있다 (SSR 과 소켓 사이 틈)', async () => {
+    const { roomId, dateIds } = await makeRoom();
+    const a = await join(roomId, '민수');
+    await sleep(100);
+    // 아직 소켓이 없을 때의 변경
+    await putVotes(roomId, a.token, [dateIds[0], dateIds[1]]).expect(200);
+    const events = await listen(roomId, true);
+    await waitFor(() => events.some((e) => e.results));
+    const top = (events[0].results as { results: { votes: number }[] }).results;
+    expect(top.filter((r) => r.votes === 1)).toHaveLength(2);
+  });
+
+  it('없는 방에 join 해도 조용하다', async () => {
+    const events = await listen('NoSuchRoom1');
+    await sleep(500);
+    expect(events).toHaveLength(0);
   });
 });

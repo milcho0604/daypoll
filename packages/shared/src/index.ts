@@ -93,9 +93,6 @@ export interface RoomDetail extends RoomSummary {
   // 방장이 못박은 장소. 날짜 확정과 독립 (날짜 확정은 장소 투표를 잠그지 않는다).
   confirmedPlaceId: number | null;
   confirmedPlaceAt: string | null; // ISO8601
-  // 서버가 이 값을 읽기 시작한 시각(ISO8601). 웹이 데이터 캐시에 든 응답의 나이를
-  // 재는 데 쓴다. 구버전 API 는 안 준다(그땐 나이를 모른다고 보고 다시 조회).
-  generatedAt?: string;
 }
 
 // 장소·메뉴 후보 1개 + 집계. voters 에 불참자는 빠진다(표는 보존, 복귀 시 복원).

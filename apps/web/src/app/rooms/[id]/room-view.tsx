@@ -31,10 +31,11 @@ import {
   updateRegion,
 } from '@/lib/rooms';
 import {
-  canSkipInitialRefetch,
+  judgeResultsSeq,
   mergeResultsIntoRoom,
   nextDeadlineTickDelay,
   sameNumberSet,
+  SNAPSHOT_FALLBACK_MS,
 } from '@/lib/results-sync';
 import { readTokens, writeTokens } from '@/lib/tokens';
 import { recordRoom } from '@/lib/recent-rooms';
@@ -69,12 +70,9 @@ type Me = {
 export default function RoomView({
   roomId,
   initial,
-  initialAgeMs = null,
 }: {
   roomId: string;
   initial: RoomDetail;
-  // initial 데이터가 페이지를 만들 때 몇 ms 묵었는지(서버 계산). 모르면 null.
-  initialAgeMs?: number | null;
 }) {
   const [room, setRoom] = useState<RoomDetail>(initial);
   const [creatorToken, setCreatorToken] = useState<string | undefined>(undefined);
@@ -160,6 +158,11 @@ export default function RoomView({
   const dirtyRef = useRef(false);
   // dirty 중에 도착해 날짜 부분을 못 반영한 결과가 있는지 — 저장이 끝나면 한 번 맞춘다.
   const skippedDatesRef = useRef(false);
+  // 서버 순번(seq) 기반 신선도 — 시계는 비교하지 않는다.
+  // applied: 지금까지 반영한 결과의 seq, ackDates/ackPlaces: 내 쓰기 응답이 준 가장 큰 seq.
+  const seqRef = useRef({ applied: 0, ackDates: 0, ackPlaces: 0 });
+  // 소켓 join 스냅샷(또는 첫 push)을 받았는지 — 못 받으면 첫 결과를 직접 조회한다.
+  const gotSnapshotRef = useRef(false);
   // 최신 방 상태·소켓 연결 여부를 콜백에서 읽기 위한 ref
   const roomRef = useRef(room);
   const liveRef = useRef(false);
@@ -263,10 +266,19 @@ export default function RoomView({
   // 잠금·확정 같은 방 상태는 항상 반영한다. 바뀐 게 없으면 리렌더 자체를 안 한다.
   // 반환: 장소 부분을 유지했는지(true 면 내 👍 도 건드리지 않는다).
   const applyResults = useCallback((r: RoomResults, gen: number): boolean => {
-    const keepDates = dirtyRef.current;
+    // 서버 순번으로 신선도 판단 — 이미 반영한 것보다 낡은 스냅샷은 통째로 버리고,
+    // 내 쓰기보다 먼저 계산된 결과는 그 쓰기가 닿는 부분만 건너뛴다(내 표가 잠깐
+    // 되돌아 보이는 것 방지). 건너뛴 부분은 내 쓰기의 push 가 더 큰 seq 로 채운다.
+    const verdict = judgeResultsSeq(r.seq, seqRef.current);
+    if (verdict.drop) return true;
+    if (r.seq != null) seqRef.current.applied = r.seq;
+    const keepDates = dirtyRef.current || verdict.staleDates;
     const keepPlaces =
-      placeInflightRef.current > 0 || gen !== placeGenRef.current;
-    skippedDatesRef.current = keepDates;
+      placeInflightRef.current > 0 ||
+      gen !== placeGenRef.current ||
+      verdict.stalePlaces;
+    // 저장 중이라 건너뛴 경우만 표시 — 낡아서 건너뛴 건 곧 오는 push 가 채운다.
+    skippedDatesRef.current = dirtyRef.current;
     if (r.deadline !== roomRef.current.deadline) setNow(Date.now());
     setRoom((prev) => mergeResultsIntoRoom(prev, r, { keepDates, keepPlaces }));
     return keepPlaces;
@@ -276,6 +288,18 @@ export default function RoomView({
     const next = new Set(ids ?? []);
     setMyPlaceIds((prev) => (sameNumberSet(prev, next) ? prev : next));
   }, []);
+
+  // 내 쓰기가 서버에 반영됐다는 응답의 seq 를 기록 — 그보다 먼저 계산된 결과는 무시 대상.
+  const ackDates = (res: { seq?: number }) => {
+    if (res.seq != null) {
+      seqRef.current.ackDates = Math.max(seqRef.current.ackDates, res.seq);
+    }
+  };
+  const ackPlaces = (res: { seq?: number }) => {
+    if (res.seq != null) {
+      seqRef.current.ackPlaces = Math.max(seqRef.current.ackPlaces, res.seq);
+    }
+  };
 
   // 결과/마감 동기화 — 폴링 fallback·복귀·내 변경 직후가 쓴다 (소켓 push 는 아래 onResults).
   const tick = useCallback(async () => {
@@ -319,13 +343,14 @@ export default function RoomView({
     }
   }, [roomId, applyMyPlaceIds]);
 
-  // 첫 페인트가 데이터 캐시(최대 30초 묵음)일 수 있어 마운트 직후 한 번 동기화.
-  // 단 서버가 알려준 데이터 나이가 충분히 신선하면(5초 미만) 건너뛴다.
-  // tick 은 async — setState 는 fetch 응답 후에만 일어나 cascading render 아님.
+  // 첫 화면이 데이터 캐시(최대 30초 묵음)일 수 있다. 소켓이 방에 들어오면 서버가
+  // 현재 결과를 이 탭에만 한 번 보내 주므로 그걸로 맞춘다(조회 왕복 없음, SSR 과
+  // 소켓 사이에 생긴 변경도 포함). 소켓이 안 붙거나 늦으면 몇 초 뒤 직접 조회한다.
   useEffect(() => {
-    if (!canSkipInitialRefetch(initialAgeMs, performance.now())) void tick();
-    // initialAgeMs 는 첫 렌더 값만 의미가 있다 — 이후 prop 이 바뀌어도 재조회하지 않는다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const t = setTimeout(() => {
+      if (!gotSnapshotRef.current) void tick();
+    }, SNAPSHOT_FALLBACK_MS);
+    return () => clearTimeout(t);
   }, [tick]);
 
   // 탭으로 돌아오면 즉시 맞춘다 (숨은 탭은 폴링을 쉰다 — 아래 폴링 effect).
@@ -368,10 +393,8 @@ export default function RoomView({
             void tick();
             return;
           }
-          // 서버가 변경 직후 계산해 보낸 값이다. 이 순간 이전에 시작한 조회는
-          // 이보다 낡을 수 있으니 순번을 올려 버린다(늦게 와도 덮지 못하게).
-          const seq = ++fetchSeqRef.current;
-          appliedSeqRef.current = seq;
+          gotSnapshotRef.current = true;
+          // 서버가 변경 뒤에 계산해 보낸 값이다. 신선도는 seq 로 가린다(applyResults).
           applyResults(r, placeGenRef.current);
           // 내 정보(내 장소 👍)가 달라질 수 있는 변경일 때만 /me.
           if (payload?.refreshMe) void refreshMine();
@@ -620,9 +643,11 @@ export default function RoomView({
     setSaveState('saving');
     setError(null);
     try {
-      await updateAvailabilities(roomId, clientToken, {
-        dateIds: Array.from(dateIds),
-      });
+      ackDates(
+        await updateAvailabilities(roomId, clientToken, {
+          dateIds: Array.from(dateIds),
+        }),
+      );
       // 저장 도중 새 토글이 예약됐으면(더 새 seq) 이 응답으로
       // '저장됨'을 표시하거나 서버 스냅샷으로 낙관적 표시를 덮지 않는다.
       if (seq !== saveSeqRef.current) return;
@@ -675,7 +700,7 @@ export default function RoomView({
       }));
     }
     try {
-      await setDecline(roomId, clientToken, next);
+      ackDates(await setDecline(roomId, clientToken, next));
       dirtyRef.current = false;
       syncAfterOwnWrite();
     } catch (err) {
@@ -739,7 +764,11 @@ export default function RoomView({
         setSaveState('saving');
         const seq = ++saveSeqRef.current;
         try {
-          await updateAvailabilities(roomId, r.clientToken, { dateIds: [...picked] });
+          ackDates(
+            await updateAvailabilities(roomId, r.clientToken, {
+              dateIds: [...picked],
+            }),
+          );
           if (seq === saveSeqRef.current) {
             dirtyRef.current = false;
             setSaveState('saved');
@@ -953,11 +982,13 @@ export default function RoomView({
     if (!clientToken) return '먼저 이름을 적고 들어와 주세요.';
     placeGenRef.current += 1;
     try {
-      const { placeId } = await addPlace(roomId, clientToken, {
+      const added = await addPlace(roomId, clientToken, {
         name: input.name.trim(),
         url: input.url.trim() || null,
         memo: input.memo.trim() || null,
       });
+      ackPlaces(added);
+      const { placeId } = added;
       // 서버가 올린 사람 👍 를 같이 켠다 — 로컬도 맞춘다.
       setMyPlaceIds((prev) => new Set(prev).add(placeId));
       await syncPlaces();
@@ -973,15 +1004,17 @@ export default function RoomView({
   ): Promise<string | null> {
     placeGenRef.current += 1;
     try {
-      await updatePlace(
-        roomId,
-        placeId,
-        { clientToken, creatorToken },
-        {
-          name: input.name.trim(),
-          url: input.url.trim() || null,
-          memo: input.memo.trim() || null,
-        },
+      ackPlaces(
+        await updatePlace(
+          roomId,
+          placeId,
+          { clientToken, creatorToken },
+          {
+            name: input.name.trim(),
+            url: input.url.trim() || null,
+            memo: input.memo.trim() || null,
+          },
+        ),
       );
       await syncPlaces();
       return null;
@@ -1016,7 +1049,7 @@ export default function RoomView({
     const prevOp = placeChainRef.current.get(placeId) ?? Promise.resolve();
     const op = prevOp
       .catch(() => {})
-      .then(() => setPlaceVote(roomId, token, placeId, on))
+      .then(async () => ackPlaces(await setPlaceVote(roomId, token, placeId, on)))
       .catch((err: unknown) => {
         // 복구는 따로 /me 를 부르지 않는다 — 그 응답이 뒤이은 성공보다 늦게 오면
         // 최신 선택을 덮는다. 요청이 전부 끝난 뒤의 syncPlaces(tick) 가 서버 기준으로
@@ -1039,10 +1072,12 @@ export default function RoomView({
     setBusy(true);
     setModalError(null);
     try {
-      await deletePlace(roomId, placeDeleteTarget.placeId, {
-        clientToken,
-        creatorToken,
-      });
+      ackPlaces(
+        await deletePlace(roomId, placeDeleteTarget.placeId, {
+          clientToken,
+          creatorToken,
+        }),
+      );
       setMyPlaceIds((prev) => {
         const next = new Set(prev);
         next.delete(placeDeleteTarget.placeId);
@@ -1063,7 +1098,9 @@ export default function RoomView({
     setBusy(true);
     setModalError(null);
     try {
-      await confirmPlace(roomId, creatorToken, placeConfirmTarget.placeId);
+      ackPlaces(
+        await confirmPlace(roomId, creatorToken, placeConfirmTarget.placeId),
+      );
       setPlaceConfirmTarget(null);
       await syncPlaces();
     } catch (err) {
@@ -1079,7 +1116,7 @@ export default function RoomView({
     setBusy(true);
     setModalError(null);
     try {
-      await unconfirmPlace(roomId, creatorToken);
+      ackPlaces(await unconfirmPlace(roomId, creatorToken));
       setShowPlaceUnconfirm(false);
       await syncPlaces();
     } catch (err) {

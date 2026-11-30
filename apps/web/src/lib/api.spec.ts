@@ -50,8 +50,8 @@ describe('api() 실패 응답', () => {
 // 실패하면 호출부 catch 가 기존 "서버 점검 중" 화면을 그린다 (라우트가 동적이라 캐시되지 않음).
 describe('api() 서버 타임아웃', () => {
   function captureSignal() {
-    const fetchMock = vi.fn(
-      async (_url: string, _init?: RequestInit) =>
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () =>
         new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
     );
     vi.stubGlobal('fetch', fetchMock);

@@ -62,35 +62,26 @@ export function mergeResultsIntoRoom(
   return deepEqual(prev, next) ? prev : next;
 }
 
-// 첫 화면(SSR)이 충분히 신선하면 마운트 직후의 결과 재조회를 건너뛴다.
-// dataAgeMs: 페이지를 만들 때 데이터의 나이(서버 시계끼리 뺀 값) — 모르면 null.
-// sinceNavMs: 그 뒤 브라우저에서 흐른 시간의 상한(performance.now()). 하드 로드는
-// 탐색 시작부터의 시간이라 실제보다 크게 잡히고(보수적), 앱 안 이동(소프트 내비)은
-// 앱을 연 뒤 시간이라 커서 자연히 재조회한다.
-export const FRESH_SSR_MAX_AGE_MS = 5000;
-export function canSkipInitialRefetch(
-  dataAgeMs: number | null | undefined,
-  sinceNavMs: number,
-  maxAgeMs = FRESH_SSR_MAX_AGE_MS,
-): boolean {
-  if (dataAgeMs == null || !Number.isFinite(dataAgeMs) || dataAgeMs < 0) {
-    return false;
-  }
-  if (!Number.isFinite(sinceNavMs) || sinceNavMs < 0) return false;
-  return dataAgeMs + sinceNavMs < maxAgeMs;
+// 서버 순번(seq)으로 결과의 신선도를 판단한다 — 클라이언트·서버 시계는 비교하지 않는다.
+// - 내 쓰기 응답이 준 seq(ack) 보다 작은 seq 의 결과는 그 쓰기를 담고 있지 않다.
+//   그 결과로 내가 방금 저장한 부분을 덮으면 표가 잠깐 되돌아 보이므로 그 부분은 건너뛴다
+//   (그 쓰기의 push 가 곧 더 큰 seq 로 따라온다).
+// - 이미 반영한 결과보다 작은 seq 는 더 낡은 스냅샷이라 통째로 버린다.
+// seq 가 없으면(구버전 서버) 판단하지 않는다.
+export function judgeResultsSeq(
+  seq: number | undefined,
+  state: { applied: number; ackDates: number; ackPlaces: number },
+): { drop: boolean; staleDates: boolean; stalePlaces: boolean } {
+  if (seq == null) return { drop: false, staleDates: false, stalePlaces: false };
+  return {
+    drop: seq < state.applied,
+    staleDates: seq < state.ackDates,
+    stalePlaces: seq < state.ackPlaces,
+  };
 }
 
-// 서버가 RoomDetail.generatedAt 으로 알려준 시각 → 데이터 나이(ms). 값이 없거나
-// 이상하면 null (= 모르니 재조회).
-export function dataAgeMs(
-  generatedAt: string | undefined,
-  nowMs: number = Date.now(),
-) {
-  if (!generatedAt) return null;
-  const t = Date.parse(generatedAt);
-  if (Number.isNaN(t)) return null;
-  return Math.max(0, nowMs - t);
-}
+// 소켓 스냅샷이 오지 않을 때(소켓 실패·지연) 첫 결과를 직접 조회하기까지 기다리는 시간.
+export const SNAPSHOT_FALLBACK_MS = 3000;
 
 // 마감 라벨(D-n / n시간 / n분)이 바뀌는 다음 순간까지 남은 ms.
 // 라벨은 일·시·분 단위로만 바뀌므로 매초 갱신할 필요 없이 그 경계에 맞춰 깨운다.

@@ -566,7 +566,7 @@ export class ParticipantsService {
     roomId: string,
     clientToken: string | undefined,
     dateIds: number[],
-  ): Promise<{ dateIds: number[] }> {
+  ): Promise<{ dateIds: number[]; seq: number }> {
     if (!clientToken) {
       throw new ForbiddenException('client token required');
     }
@@ -638,7 +638,8 @@ export class ParticipantsService {
       }
     });
 
-    this.realtime.emitResultsUpdated(roomId);
+    // seq: 이 저장의 변경 순번 — 클라이언트가 이보다 먼저 계산된 결과로 내 표를 되돌리지 않게.
+    const seq = this.realtime.emitResultsUpdated(roomId);
     // 실제 선택이 있을 때만 "투표" 이벤트 — 전체 해제(0개)는 피드에 안 남긴다.
     if (filtered.length > 0) {
       this.realtime.emitAdminEvent('voted', {
@@ -647,7 +648,7 @@ export class ParticipantsService {
         count: filtered.length,
       });
     }
-    return { dateIds: filtered };
+    return { dateIds: filtered, seq };
   }
 
   // 사람 단위 불참 토글. declined=true 면 가능 날짜를 전부 비운다(참석 안 하니까).
@@ -655,7 +656,7 @@ export class ParticipantsService {
     roomId: string,
     clientToken: string | undefined,
     declined: boolean,
-  ): Promise<{ declined: boolean }> {
+  ): Promise<{ declined: boolean; seq: number }> {
     if (!clientToken) {
       throw new ForbiddenException('client token required');
     }
@@ -698,12 +699,12 @@ export class ParticipantsService {
       }
     });
 
-    this.realtime.emitResultsUpdated(roomId);
+    const seq = this.realtime.emitResultsUpdated(roomId);
     this.realtime.emitAdminEvent(declined ? 'declined' : 'undeclined', {
       roomId,
       nickname,
     });
-    return { declined };
+    return { declined, seq };
   }
 
   async removeByCreator(

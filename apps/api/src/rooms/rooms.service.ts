@@ -21,7 +21,10 @@ import { withTransaction } from '../common/db.helpers';
 import { newRoomId, newToken } from '../common/ids';
 import { normalizePlaceUrl } from '../common/place-url';
 import { secureEquals } from '../common/secure-compare';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import {
+  currentChangeSeq,
+  RealtimeGateway,
+} from '../realtime/realtime.gateway';
 import type { CreateRoomDto } from './dto/create-room.dto';
 import { PlacesService, type PlaceSnapshot } from './places.service';
 import { WeatherService } from './weather.service';
@@ -109,8 +112,6 @@ export class RoomsService implements OnModuleInit {
   }
 
   async getDetail(roomId: string): Promise<RoomDetail> {
-    // 읽기 시작 시각 — 웹 데이터 캐시에 든 이 응답의 나이를 재는 기준(보수적으로 일찍 찍는다).
-    const generatedAt = new Date().toISOString();
     // 여섯 쿼리는 서로 의존이 없다 — 순차 await 면 왕복 6번, 병렬이면 1번 값.
     // (방이 없으면 나머지는 빈 결과로 끝나고 아래서 404 — 낭비는 미미하다)
     const [roomRes, datesRes, partCountRes, results, declined, places] =
@@ -175,12 +176,13 @@ export class RoomsService implements OnModuleInit {
       confirmedDate,
       confirmedAt: room.confirmed_at ? room.confirmed_at.toISOString() : null,
       ...placeFields(places),
-      generatedAt,
     };
   }
 
   async getResults(roomId: string): Promise<
     {
+      // 계산을 시작한 시점의 변경 순번 — 이 순번 이하의 쓰기는 모두 커밋된 뒤라 결과에 들어 있다.
+      seq: number;
       results: DateResult[];
       participantCount: number;
       deadline: string | null;
@@ -191,6 +193,8 @@ export class RoomsService implements OnModuleInit {
       confirmedAt: string | null;
     } & PlaceSnapshot
   > {
+    // 쿼리를 보내기 전에 읽는다 — 이 값 이하 순번의 쓰기는 이미 커밋돼 있다.
+    const seq = currentChangeSeq();
     // 폴링·소켓 push 마다 불리는 가장 잦은 조회 — getDetail 과 같은 이유로 병렬.
     const [roomRes, partCountRes, results, declined, places] =
       await Promise.all([
@@ -223,6 +227,7 @@ export class RoomsService implements OnModuleInit {
         ? (results.find((r) => r.dateId === confirmedDateId)?.date ?? null)
         : null;
     return {
+      seq,
       results,
       participantCount: Number(partCountRes.rows[0].c),
       deadline: row.deadline ? row.deadline.toISOString() : null,

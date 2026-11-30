@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { RoomDetail } from '@whenever/shared';
 import {
-  canSkipInitialRefetch,
-  dataAgeMs,
   deepEqual,
+  judgeResultsSeq,
   mergeResultsIntoRoom,
   nextDeadlineTickDelay,
   sameNumberSet,
@@ -121,33 +120,74 @@ describe('mergeResultsIntoRoom', () => {
   });
 });
 
-describe('canSkipInitialRefetch', () => {
-  it('나이를 모르면 건너뛰지 않는다', () => {
-    expect(canSkipInitialRefetch(null, 100)).toBe(false);
-    expect(canSkipInitialRefetch(undefined, 100)).toBe(false);
-    expect(canSkipInitialRefetch(Number.NaN, 100)).toBe(false);
-    expect(canSkipInitialRefetch(-1, 100)).toBe(false);
+describe('judgeResultsSeq — 서버 순번으로 신선도 판단 (시계 비교 없음)', () => {
+  const st = (applied: number, ackDates = 0, ackPlaces = 0) => ({
+    applied,
+    ackDates,
+    ackPlaces,
   });
-  it('데이터 나이 + 브라우저 경과가 5초 미만이면 건너뛴다', () => {
-    expect(canSkipInitialRefetch(500, 1500)).toBe(true);
-    expect(canSkipInitialRefetch(2000, 2999)).toBe(true);
-    expect(canSkipInitialRefetch(2000, 3000)).toBe(false);
-  });
-  it('캐시에서 30초 묵은 데이터는 건너뛰지 않는다', () => {
-    expect(canSkipInitialRefetch(29_000, 500)).toBe(false);
-  });
-  it('앱 안 이동(경과가 큼)이면 건너뛰지 않는다', () => {
-    expect(canSkipInitialRefetch(100, 120_000)).toBe(false);
-  });
-});
 
-describe('dataAgeMs', () => {
-  it('generatedAt 이 없거나 이상하면 null, 미래면 0', () => {
-    const now = Date.parse('2026-11-01T00:00:10.000Z');
-    expect(dataAgeMs(undefined, now)).toBeNull();
-    expect(dataAgeMs('not a date', now)).toBeNull();
-    expect(dataAgeMs('2026-11-01T00:00:04.000Z', now)).toBe(6000);
-    expect(dataAgeMs('2026-11-01T00:00:20.000Z', now)).toBe(0);
+  it('seq 가 없으면(구버전 서버) 아무것도 막지 않는다', () => {
+    expect(judgeResultsSeq(undefined, st(100, 100, 100))).toEqual({
+      drop: false,
+      staleDates: false,
+      stalePlaces: false,
+    });
+  });
+
+  it('이미 반영한 것보다 낡은 스냅샷은 통째로 버린다 (같은 seq 는 허용)', () => {
+    expect(judgeResultsSeq(99, st(100)).drop).toBe(true);
+    expect(judgeResultsSeq(100, st(100)).drop).toBe(false);
+    expect(judgeResultsSeq(101, st(100)).drop).toBe(false);
+  });
+
+  it('내 쓰기 ack(T) 보다 먼저 계산된 결과는 그 부분만 건너뛰고, T 이상이면 정상 반영', () => {
+    const T = 500;
+    expect(judgeResultsSeq(T - 1, st(0, T, 0))).toMatchObject({
+      drop: false,
+      staleDates: true,
+      stalePlaces: false,
+    });
+    expect(judgeResultsSeq(T, st(0, T, 0)).staleDates).toBe(false);
+    expect(judgeResultsSeq(T - 1, st(0, 0, T))).toMatchObject({
+      staleDates: false,
+      stalePlaces: true,
+    });
+  });
+
+  it('시나리오: 내 표 저장 ack(T) 뒤에 T-ε 로 계산된 push 가 늦게 와도 내 표가 안 되돌아간다', () => {
+    const T = 1000;
+    // 내가 3번 날짜에 표를 던진 낙관적 화면
+    const mine = { id: 7, nickname: '나' };
+    const prev = room({
+      results: [
+        { dateId: 1, date: '2026-12-01', votes: 1, voters: [mine] },
+      ],
+    });
+    // T-ε 에 계산된 낡은 push — 내 표가 없다
+    const stale = resultsOf(
+      room({ results: [{ dateId: 1, date: '2026-12-01', votes: 0, voters: [] }] }),
+    );
+    stale.seq = T - 1;
+    const sv = judgeResultsSeq(stale.seq, st(0, T, 0));
+    const kept = mergeResultsIntoRoom(prev, stale, {
+      keepDates: sv.staleDates,
+      keepPlaces: sv.stalePlaces,
+    });
+    expect(kept.results[0].votes).toBe(1); // 되돌아가지 않음
+    // T 이후에 계산된 push 는 정상 반영
+    const fresh = resultsOf(
+      room({
+        results: [{ dateId: 1, date: '2026-12-01', votes: 2, voters: [mine, { id: 8, nickname: '친구' }] }],
+      }),
+    );
+    fresh.seq = T + 3;
+    const fv = judgeResultsSeq(fresh.seq, st(0, T, 0));
+    const applied = mergeResultsIntoRoom(prev, fresh, {
+      keepDates: fv.staleDates,
+      keepPlaces: fv.stalePlaces,
+    });
+    expect(applied.results[0].votes).toBe(2);
   });
 });
 

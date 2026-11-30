@@ -3,7 +3,6 @@ import type { RoomDetail } from '@whenever/shared';
 import { ApiError } from '@/lib/api';
 import { getRoom } from '@/lib/rooms';
 import { formatDateKR } from '@/lib/format';
-import { dataAgeMs } from '@/lib/results-sync';
 import ForgetRoomOnMount from '@/components/forget-room-on-mount';
 import RoomView from './room-view';
 
@@ -112,15 +111,5 @@ export default async function RoomPage({
     );
   }
 
-  // 데이터 캐시(최대 30초)에서 온 방 데이터가 얼마나 묵었는지 — 이 페이지를 만든 시각이
-  // 아니라 API 가 값을 읽은 시각(generatedAt) 기준이다. 충분히 신선하면 브라우저가
-  // 마운트 직후의 결과 재조회를 건너뛴다.
-  return (
-    <RoomView
-      roomId={id}
-      initial={room}
-      initialAgeMs={dataAgeMs(room.generatedAt)}
-    />
-  );
+  return <RoomView roomId={id} initial={room} />;
 }
-

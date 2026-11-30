@@ -23,6 +23,15 @@ export const RESULTS_MAX_WAIT_MS = 1000;
 
 // 결과를 계산해 주는 쪽(RoomsService)이 등록한다. 게이트웨이가 RoomsService 를
 // 직접 주입하면 RoomsService 가 게이트웨이를 주입하는 순환이 생겨서 콜백으로 푼다.
+// 변경 순번 — 쓰기가 커밋된 **뒤** emitResultsUpdated 에서 1씩 올린다.
+// 결과를 계산하기 직전에 읽은 값(seq)이 W 의 순번 이상이면 그 계산은 W 의 커밋 뒤에
+// 시작했다는 뜻이라 W 를 담고 있다. 클라이언트는 시계 대신 이 순번으로 "내 저장보다
+// 먼저 계산된 낡은 결과" 를 가려낸다. 서버 재시작 뒤에도 줄지 않게 시작 시각으로 띄운다.
+let changeSeq = Date.now() * 1000;
+export function currentChangeSeq(): number {
+  return changeSeq;
+}
+
 export type ResultsProvider = (roomId: string) => Promise<unknown>;
 
 interface PendingResults {
@@ -83,7 +92,25 @@ export class RealtimeGateway implements OnGatewayInit, OnModuleDestroy {
       return { ok: false };
     }
     void client.join(room);
+    // 들어온 소켓에게 지금 결과를 한 번 보낸다(이 소켓에만 — 묶음 방송이 아니다).
+    // join 이 먼저고 계산은 그 뒤라서, 이후의 변경은 일반 push 로 오고 그 사이 틈이 없다.
+    // 첫 화면이 낡았어도(캐시·재연결 동안 놓친 변경) 별도 조회 없이 맞춰진다.
+    void this.sendSnapshot(client, roomId);
     return { ok: true, room: roomId };
+  }
+
+  private async sendSnapshot(client: Socket, roomId: string) {
+    if (!this.resultsProvider) return;
+    try {
+      const results = await this.resultsProvider(roomId);
+      client.emit('room:results_updated', {
+        roomId,
+        results,
+        refreshMe: false,
+      });
+    } catch {
+      // 없는 방 등 — 조용히. 클라이언트는 폴백 조회를 한다.
+    }
   }
 
   @SubscribeMessage('room:leave')
@@ -113,13 +140,19 @@ export class RealtimeGateway implements OnGatewayInit, OnModuleDestroy {
   // 여기에 방마다 한 번 계산한 `results`(공개 GET /results 와 같은 값)를 실어 보내서
   // 방에 열려 있는 탭마다 GET /results 를 부르던 걸 없앤다.
   // refreshMe: "내 것"(/me — 내 장소 👍)도 이 변경으로 달라질 수 있는 경우만 true.
-  emitResultsUpdated(roomId: string, opts: { refreshMe?: boolean } = {}) {
+  // 반환: 이 변경의 순번 — 쓰기 응답에 실어 보내면 클라이언트가 "이 순번 이상으로
+  // 계산된 결과" 부터 내 저장을 담고 있다고 판단한다. 쓰기가 커밋된 뒤에 불러야 한다.
+  emitResultsUpdated(
+    roomId: string,
+    opts: { refreshMe?: boolean } = {},
+  ): number {
+    const seq = ++changeSeq;
     if (!this.resultsProvider) {
       // 제공자 미등록(단위 테스트 등) — 예전 방식 그대로.
       this.server
         ?.to(`room:${roomId}`)
         .emit('room:results_updated', { roomId });
-      return;
+      return seq;
     }
     let p = this.pendingResults.get(roomId);
     if (!p) {
@@ -136,9 +169,10 @@ export class RealtimeGateway implements OnGatewayInit, OnModuleDestroy {
     if (p.running) {
       // 계산 중에 또 바뀜 — 끝나면 한 번 더.
       p.dirty = true;
-      return;
+      return seq;
     }
     this.scheduleResultsFlush(roomId, p);
+    return seq;
   }
 
   private scheduleResultsFlush(roomId: string, p: PendingResults) {
