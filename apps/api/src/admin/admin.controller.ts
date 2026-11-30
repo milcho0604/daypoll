@@ -5,7 +5,6 @@ import {
   Get,
   Header,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -13,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { ParseIdPipe } from '../common/parse-id.pipe';
 import { AdminGuard } from './admin.guard';
 import { AdminService } from './admin.service';
 import { CleanupDto } from './dto/cleanup.dto';
@@ -67,7 +67,7 @@ export class AdminController {
 
   @Patch('notices/:id')
   async updateNotice(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: AdminNoticeDto,
   ) {
     NoticeService.assertValidScheduledAt(dto.scheduledAt);
@@ -78,7 +78,7 @@ export class AdminController {
 
   @Post('notices/:id/publish')
   async publishNotice(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: AdminPublishNoticeDto,
   ) {
     const n = await this.notice.setPublished(id, dto.published);
@@ -90,7 +90,7 @@ export class AdminController {
   }
 
   @Delete('notices/:id')
-  async deleteNotice(@Param('id', ParseIntPipe) id: number) {
+  async deleteNotice(@Param('id', ParseIdPipe) id: number) {
     await this.notice.remove(id);
     await this.admin.logNotice('notice_delete', { id });
     return { ok: true };
@@ -161,7 +161,7 @@ export class AdminController {
   @Delete('rooms/:roomId/participants/:participantId')
   kick(
     @Param('roomId') roomId: string,
-    @Param('participantId', ParseIntPipe) participantId: number,
+    @Param('participantId', ParseIdPipe) participantId: number,
   ) {
     return this.admin.kickParticipant(roomId, participantId);
   }

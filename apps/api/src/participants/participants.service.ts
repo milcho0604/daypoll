@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -8,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import type { JoinRoomResponse } from '@whenever/shared';
+import { MAX_PARTICIPANTS_PER_ROOM } from '@whenever/shared';
 import { PG_POOL } from '../database/database.module';
 import { withTransaction } from '../common/db.helpers';
 
@@ -105,6 +107,28 @@ export class ParticipantsService {
   static readonly PIN_ROOM_MAX_FAILURES = 30;
   static readonly PIN_NICKNAME_MAX_FAILURES = 20;
 
+  // ── 재시작해도 안 지워지는 평생 상한 (DB, 마이그레이션 0017) ─────────────────────
+  // 위 메모리 카운터는 배포·재시작 때마다 0 으로 돌아가고, IP 를 바꾸면 우회된다.
+  // 4자리 PIN = 10,000 가지라, 시간·IP 와 무관하게 "누적 시도 횟수" 자체를 막아야 끝까지 안전하다.
+  //  - 닉네임 경로: 참여자 한 명당 누적 100회 (participants.pin_fail_count)
+  //  - PIN 만 넣는 경로: 방 하나당 누적 200회 (rooms.pin_only_fail_count)
+  // PIN-only 는 한 번의 추측으로 방 안의 PIN 보유자 전원을 동시에 검사하므로, 대상 한 명 기준으로
+  // 추측 1회 = 1/10,000 이고 이 경로의 몫은 200/10,000 = 2%. 닉네임 경로 100/10,000 = 1% 와 합쳐
+  // 공격자가 한 대상의 PIN 을 맞힐 평생 확률은 ≤ ~3% 다. (상한 없이는 IP 만 바꾸면 100% 에 수렴)
+  // 성공하면 카운터를 되돌려(닉네임: 0, PIN-only: 1 환불) 정상 사용자는 쌓이지 않는다.
+  // 받아들인 트레이드오프: 남이 일부러 틀려서 상한을 태우면 그 참여자의 "PIN 복원" 은 막힌다.
+  // 이미 쓰던 기기의 토큰(localStorage)은 그대로라 투표 자체는 계속되고, 닉네임을 같이 넣는
+  // 경로도 별개 카운터라 PIN-only 가 잠겨도 열려 있다. 잠긴 사람은 방장이 내보낸 뒤 다시 입장하면 된다.
+  static readonly PIN_NICKNAME_LIFETIME_MAX = 100;
+  static readonly PIN_ROOM_ONLY_LIFETIME_MAX = 200;
+  // PIN 만 넣는 요청 한 번이 scrypt 를 몇 번 돌리는지 묶는다 — 후보가 이보다 많으면 검증하지 않고
+  // 닉네임을 요구한다 (PIN 과 무관한 응답이라 아무것도 새지 않는다).
+  static readonly PIN_ONLY_MAX_CANDIDATES = 20;
+  // 방 하나에서 동시에 처리하는 복원 요청 수. 시도 횟수는 요청 "시작" 때 먼저 예약하지만,
+  // scrypt(CPU)를 동시에 수십 개 돌리게 두면 서버가 막히므로 방 단위로도 묶는다.
+  static readonly PIN_ROOM_MAX_IN_FLIGHT = 3;
+  private readonly recoverInFlight = new Map<string, number>();
+
   private pinKey(roomId: string, nickname: string): string {
     return `${roomId}::${nickname.trim().toLowerCase()}`;
   }
@@ -157,6 +181,19 @@ export class ParticipantsService {
         await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `nick:${roomId}:${base.toLowerCase()}`,
         ]);
+        // 방 인원 상한. 닉네임이 다른 동시 입장은 위 잠금으로 직렬화되지 않으므로
+        // 방 단위 잠금을 하나 더 잡고(투표 쪽 rooms FOR UPDATE 와 안 부딪치게 advisory 로),
+        // 그 안에서 센다. 잠금 순서는 항상 닉네임 → 방이라 교착이 없다.
+        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `cap:${roomId}`,
+        ]);
+        const cnt = await c.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM participants WHERE room_id = $1',
+          [roomId],
+        );
+        if (cnt.rows[0].n >= MAX_PARTICIPANTS_PER_ROOM) {
+          throw new ConflictException('room is full');
+        }
         // 접미사는 COUNT 가 아니라 "실제 비어있는 번호" 로 — 강퇴로 구멍이 나도
         // 기존 닉네임("지수 (2)")과 중복 생성되지 않는다. LIKE 와일드카드는 이스케이프.
         const esc = base.replace(/([\\%_])/g, '\\$1');
@@ -220,11 +257,40 @@ export class ParticipantsService {
     nickname?: string,
     ip?: string,
   ): Promise<JoinRoomResponse> {
+    // 방 단위 동시 처리 상한 — 넘으면 DB·scrypt 에 닿기 전에 바로 429.
+    const inFlight = this.recoverInFlight.get(roomId) ?? 0;
+    if (inFlight >= ParticipantsService.PIN_ROOM_MAX_IN_FLIGHT) {
+      throw new HttpException(
+        'too many concurrent attempts — try again later',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.recoverInFlight.set(roomId, inFlight + 1);
+    try {
+      return await this.recoverGuarded(roomId, pin, nickname, ip);
+    } finally {
+      const left = (this.recoverInFlight.get(roomId) ?? 1) - 1;
+      if (left <= 0) this.recoverInFlight.delete(roomId);
+      else this.recoverInFlight.set(roomId, left);
+    }
+  }
+
+  private async recoverGuarded(
+    roomId: string,
+    pin: string,
+    nickname: string | undefined,
+    ip: string | undefined,
+  ): Promise<JoinRoomResponse> {
     // 1) IP 단위 잠금 — (방, 닉네임, IP) 또는 (방, IP). 5회 실패 시 30분.
     //    IP 로 좁혀서 트롤 한 명이 남의 복원을 통째로 잠그지 못하게 한다.
     // 2) IP 무관 상한 — 닉네임 경로는 (방, 닉네임) 1시간 20회, PIN 만 넣는 경로는 방 1시간 30회.
     //    IP/대역을 바꿔 가며 1) 을 피하는 대입을 막는다 (4자리 = 1만 가지).
     //    PIN 만 넣는 경로가 막혀도 닉네임을 같이 넣으면 복원할 수 있다.
+    // 3) 평생 상한(DB) — 위 둘은 재시작하면 지워지므로 PIN_*_LIFETIME_MAX 참고.
+    //
+    // 중요: 1)·2) 는 첫 await 이전에 "예약"한다. 실패 기록을 DB 조회·scrypt 뒤에 하면, 동시에
+    // 쏜 N 개 요청이 전부 카운트 0 을 보고 통과해 상한이 무력화된다. 그래서 모든 시도를 일단
+    // 실패로 세고, 단일 매칭 성공일 때만 환불한다.
     const ipKey = ip ?? 'unknown';
     const key = nickname
       ? `${this.pinKey(roomId, nickname)}::ip:${ipKey}`
@@ -237,19 +303,16 @@ export class ParticipantsService {
       : ParticipantsService.PIN_ROOM_MAX_FAILURES;
     const now = Date.now();
     this.sweepPinFailures(now);
-    let entry = this.pinFailures.get(key);
+    const entry = this.pinFailures.get(key);
     if (entry && entry.until > now) {
       throw new HttpException(
         'too many failed attempts — try again later',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    if (entry && entry.until > 0 && entry.until <= now) {
-      // 잠금이 만료됐으면 실패 카운트도 리셋 — 안 그러면 만료 후 1회
-      // 실패만으로 (count 6 ≥ 5) 즉시 30분 재잠금돼 사실상 영구 잠금이 된다.
-      this.pinFailures.delete(key);
-      entry = undefined;
-    }
+    // 잠금이 만료됐으면 실패 카운트도 리셋 — 안 그러면 만료 후 1회
+    // 실패만으로 (count 6 ≥ 5) 즉시 30분 재잠금돼 사실상 영구 잠금이 된다.
+    const expired = !!entry && entry.until > 0 && entry.until <= now;
     const win = this.pinWindows.get(windowKey);
     if (win && now - win.start > ParticipantsService.PIN_WINDOW_MS) {
       this.pinWindows.delete(windowKey);
@@ -259,57 +322,134 @@ export class ParticipantsService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    const recordFailure = () => {
-      const next = (entry?.count ?? 0) + 1;
-      this.pinFailures.set(key, {
-        count: next,
-        until:
-          next >= ParticipantsService.PIN_MAX_ATTEMPTS
-            ? now + ParticipantsService.PIN_LOCKOUT_MS
-            : 0,
-        ts: now,
-      });
-      const w = this.pinWindows.get(windowKey);
-      if (w) w.count += 1;
-      else this.pinWindows.set(windowKey, { count: 1, start: now });
+
+    // ── 예약 (동기) ──
+    const nextCount = (expired ? 0 : (entry?.count ?? 0)) + 1;
+    this.pinFailures.set(key, {
+      count: nextCount,
+      until:
+        nextCount >= ParticipantsService.PIN_MAX_ATTEMPTS
+          ? now + ParticipantsService.PIN_LOCKOUT_MS
+          : 0,
+      ts: now,
+    });
+    const w = this.pinWindows.get(windowKey);
+    if (w) w.count += 1;
+    else this.pinWindows.set(windowKey, { count: 1, start: now });
+
+    // 환불 1: 성공 — IP 엔트리 삭제(정상 사용자의 오타 이력 청산) + 창 카운트 1 감소.
+    const refundSuccess = () => {
+      this.pinFailures.delete(key);
+      const cur = this.pinWindows.get(windowKey);
+      if (cur && cur.count > 0) cur.count -= 1;
+    };
+    // 환불 2: 아무것도 드러나지 않은 거절(후보 과다 409) — 시도 1회만 되돌린다.
+    const refundNoReveal = () => {
+      const cur = this.pinFailures.get(key);
+      if (cur) {
+        cur.count -= 1;
+        if (cur.count < ParticipantsService.PIN_MAX_ATTEMPTS) cur.until = 0;
+        if (cur.count <= 0) this.pinFailures.delete(key);
+      }
+      const cw = this.pinWindows.get(windowKey);
+      if (cw && cw.count > 0) cw.count -= 1;
     };
 
-    // 닉네임 있으면 그것만, 없으면 방 전체 PIN 후보 검색.
-    // client_token 도 같이 SELECT — recover 는 새 토큰을 발급하지 않고 기존 토큰을 그대로 반환.
-    // 이렇게 해야 한 사람 = 한 토큰 → 폰/PC 동시에 같은 본인 인식 (multi-device).
-    const candidates = nickname
-      ? await this.pool.query<{
-          id: string;
-          nickname: string;
-          client_token: string;
-          pin_hash: string | null;
-        }>(
-          `SELECT id::text, nickname, client_token, pin_hash FROM participants
-           WHERE room_id = $1 AND nickname = $2 AND pin_hash IS NOT NULL
-           ORDER BY created_at ASC`,
-          [roomId, nickname.trim()],
-        )
-      : await this.pool.query<{
-          id: string;
-          nickname: string;
-          client_token: string;
-          pin_hash: string | null;
-        }>(
-          `SELECT id::text, nickname, client_token, pin_hash FROM participants
-           WHERE room_id = $1 AND pin_hash IS NOT NULL
-           ORDER BY created_at ASC`,
-          [roomId],
-        );
+    type Cand = {
+      id: string;
+      nickname: string;
+      client_token: string;
+      pin_hash: string | null;
+    };
+    let candidates: Cand[];
+    let roomCounterReserved = false;
 
-    // verifyPin 이 비동기(scrypt)라 순차 await — 방당 PIN 후보는 소수라 부담 없음.
-    const matches: typeof candidates.rows = [];
-    for (const row of candidates.rows) {
+    if (nickname) {
+      // 닉네임 경로 — 평생 상한을 DB 에서 원자적으로 예약(UPDATE ... RETURNING)한 뒤에만 검증한다.
+      // 동시 요청이 몇 개든 100 을 넘겨 통과할 수 없다.
+      const nick = nickname.trim();
+      const reserved = await this.pool.query<Cand>(
+        `UPDATE participants SET pin_fail_count = pin_fail_count + 1
+          WHERE room_id = $1 AND nickname = $2 AND pin_hash IS NOT NULL
+            AND pin_fail_count < $3
+        RETURNING id::text, nickname, client_token, pin_hash`,
+        [roomId, nick, ParticipantsService.PIN_NICKNAME_LIFETIME_MAX],
+      );
+      if (reserved.rowCount === 0) {
+        const exists = await this.pool.query(
+          `SELECT 1 FROM participants
+            WHERE room_id = $1 AND nickname = $2 AND pin_hash IS NOT NULL
+            LIMIT 1`,
+          [roomId, nick],
+        );
+        if (exists.rowCount) {
+          // 상한에 걸림 — scrypt 도 돌리지 않는다.
+          throw new HttpException(
+            'pin recovery locked',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        throw new ForbiddenException('pin does not match');
+      }
+      candidates = reserved.rows;
+    } else {
+      // PIN 만 넣는 경로 — 방 전체가 후보. client_token 도 같이 SELECT: recover 는 새 토큰을
+      // 발급하지 않고 기존 토큰을 그대로 반환해야 한 사람 = 한 토큰 (폰/PC 동시 본인 인식).
+      const max = ParticipantsService.PIN_ONLY_MAX_CANDIDATES;
+      const found = await this.pool.query<Cand>(
+        `SELECT id::text, nickname, client_token, pin_hash FROM participants
+          WHERE room_id = $1 AND pin_hash IS NOT NULL
+          ORDER BY created_at ASC
+          LIMIT $2`,
+        [roomId, max + 1],
+      );
+      if (found.rows.length > max) {
+        // 후보가 너무 많아 검증 비용이 커진다 — 검증하지 않고 닉네임을 요구한다.
+        // PIN 과 무관한 응답이라 아무것도 드러나지 않으므로 예약을 되돌린다.
+        refundNoReveal();
+        throw new HttpException(
+          'multiple matches — provide nickname',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (found.rows.length > 0) {
+        const reserved = await this.pool.query(
+          `UPDATE rooms SET pin_only_fail_count = pin_only_fail_count + 1
+            WHERE id = $1 AND pin_only_fail_count < $2
+          RETURNING 1`,
+          [roomId, ParticipantsService.PIN_ROOM_ONLY_LIFETIME_MAX],
+        );
+        if (reserved.rowCount === 0) {
+          throw new HttpException(
+            'pin recovery locked — provide nickname',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        roomCounterReserved = true;
+      }
+      candidates = found.rows;
+    }
+
+    // verifyPin 이 비동기(scrypt)라 순차 await — 후보는 최대 20 명.
+    const matches: Cand[] = [];
+    for (const row of candidates) {
       if (await verifyPin(pin, row.pin_hash)) matches.push(row);
     }
 
     if (matches.length === 1) {
       const row = matches[0];
-      this.pinFailures.delete(key);
+      refundSuccess();
+      await this.pool.query(
+        `UPDATE participants SET pin_fail_count = 0 WHERE id = $1`,
+        [row.id],
+      );
+      if (roomCounterReserved) {
+        await this.pool.query(
+          `UPDATE rooms SET pin_only_fail_count = GREATEST(pin_only_fail_count - 1, 0)
+            WHERE id = $1`,
+          [roomId],
+        );
+      }
 
       // 이 participant 가 방 주인으로 link 되어 있으면 creator_token 도 회수.
       const ownerRes = await this.pool.query<{ creator_token: string | null }>(
@@ -333,15 +473,14 @@ export class ParticipantsService {
     if (matches.length > 1 && !nickname) {
       // 같은 방에 같은 PIN 가입자 여러 명 — 모호. 닉네임으로 다시 시도하라고 클라이언트에 알림.
       // 이 응답 자체가 "이 PIN 은 맞다" 는 신호라 시도 1회로 센다 (안 세면 무료 오라클).
-      recordFailure();
+      // 예약이 이미 실패로 세어 둔 상태 그대로 둔다 (환불 없음).
       throw new HttpException(
         'multiple matches — provide nickname',
         HttpStatus.CONFLICT,
       );
     }
 
-    // 0 매칭 → 실패 카운트 증가
-    recordFailure();
+    // 0 매칭 → 예약이 이미 실패로 세어 둔 상태 그대로 둔다.
     throw new ForbiddenException('pin does not match');
   }
 

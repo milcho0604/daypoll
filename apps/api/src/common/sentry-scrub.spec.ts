@@ -1,0 +1,49 @@
+import type { ErrorEvent } from '@sentry/node';
+import { scrubRoomId, scrubSentryEvent } from './sentry-scrub';
+
+describe('scrubRoomId', () => {
+  it('방 id 구간만 :id 로 바꾼다', () => {
+    expect(scrubRoomId('/rooms/AbC123xyz789/participants/recover')).toBe(
+      '/rooms/:id/participants/recover',
+    );
+    expect(scrubRoomId('https://api.moilga.com/rooms/AbC123xyz789?x=1')).toBe(
+      'https://api.moilga.com/rooms/:id?x=1',
+    );
+    expect(scrubRoomId('/health')).toBe('/health');
+  });
+});
+
+describe('scrubSentryEvent', () => {
+  it('헤더·쿠키·본문·쿼리를 지우고 URL 의 방 id 를 가린다', () => {
+    const event = {
+      type: undefined,
+      request: {
+        url: 'https://api.moilga.com/rooms/SECRETroom12/results',
+        headers: { 'x-client-token': 't' },
+        cookies: { a: 'b' },
+        data: { pin: '1234' },
+        query_string: 'a=1',
+      },
+      transaction: 'POST /rooms/SECRETroom12/participants',
+      breadcrumbs: [
+        {
+          message: 'GET /rooms/SECRETroom12',
+          data: { url: '/rooms/SECRETroom12/x', status: 200 },
+        },
+      ],
+    } as unknown as ErrorEvent;
+    const out = scrubSentryEvent(event);
+    expect(out.request?.headers).toBeUndefined();
+    expect(out.request?.cookies).toBeUndefined();
+    expect(out.request?.data).toBeUndefined();
+    expect(out.request?.query_string).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain('SECRETroom12');
+    expect(out.request?.url).toBe('https://api.moilga.com/rooms/:id/results');
+    expect(out.breadcrumbs?.[0].data?.status).toBe(200);
+  });
+
+  it('request 가 없는 이벤트도 그대로 통과', () => {
+    const event = { type: undefined } as unknown as ErrorEvent;
+    expect(scrubSentryEvent(event)).toBe(event);
+  });
+});

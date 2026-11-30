@@ -6,6 +6,7 @@ import type {
   RegionCode,
   RoomDetail,
 } from '@whenever/shared';
+import { MAX_PARTICIPANTS_PER_ROOM } from '@whenever/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBaseUrl, ApiError } from '@/lib/api';
 import {
@@ -701,6 +702,14 @@ export default function RoomView({
       // 같은 PIN 충돌이면 닉네임 입력 모드로 전환 (모달 유지) — 모달 부제가 이유를 설명한다
       if (err instanceof ApiError && err.status === 409) {
         setRecoverNeedsNickname(true);
+      } else if (
+        err instanceof ApiError &&
+        err.status === 429 &&
+        serverText(err).includes('provide nickname')
+      ) {
+        // 비밀번호만으로 하는 복원이 이 방에서 잠겼다 — 닉네임을 같이 넣는 길은 열려 있다.
+        setRecoverNeedsNickname(true);
+        setModalError(recoverMsg(err));
       } else {
         setModalError(recoverMsg(err));
       }
@@ -1971,19 +1980,39 @@ function DeadlineLabel({ deadline, now }: { deadline: string | null; now: number
 function recoverMsg(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 403) return '비밀번호가 맞지 않아요. 다시 확인해주세요.';
-    if (err.status === 429)
+    if (err.status === 429) {
+      const text = serverText(err);
+      if (text.startsWith('pin recovery locked')) {
+        return text.includes('provide nickname')
+          ? '비밀번호만으로 불러오기는 잠겼어요. 닉네임도 같이 넣어주세요.'
+          : '이 닉네임의 비밀번호 확인이 잠겼어요. 쓰던 기기에서 그대로 들어오거나, 방장에게 내보내기를 부탁한 뒤 다시 들어와주세요.';
+      }
+      if (text.startsWith('too many concurrent')) {
+        return '지금 시도가 몰렸어요. 잠깐 뒤에 다시 해주세요.';
+      }
       return '너무 많이 틀렸어요. 30분 뒤에 다시 시도해주세요.';
+    }
   }
   return extractMsg(err);
 }
 
+// 서버가 준 message(영문) 한 줄. 없으면 빈 문자열.
+function serverText(err: ApiError): string {
+  if (typeof err.payload === 'object' && err.payload && 'message' in err.payload) {
+    const m = (err.payload as { message: unknown }).message;
+    return Array.isArray(m) ? m.join(', ') : String(m);
+  }
+  return '';
+}
+
 // 서버가 주는 영어 권한 문구 → 사용자가 뭘 하면 되는지 말해주는 한국어.
-// (403 은 전부 이 네 가지 — participants/rooms 서비스의 ForbiddenException)
+// (403 은 앞 네 가지 — participants/rooms 서비스의 ForbiddenException, 'room is full' 은 입장 409)
 const SERVER_MSG_KO: Record<string, string> = {
   'not the creator': '방장만 할 수 있어요. 방을 만든 폰에서 해주세요.',
   'creator token required': '방장만 할 수 있어요. 방을 만든 폰에서 해주세요.',
   'not a participant': '참여 정보를 못 찾았어요. 새로고침 뒤 다시 들어와주세요.',
   'client token required': '참여 정보를 못 찾았어요. 새로고침 뒤 다시 들어와주세요.',
+  'room is full': `이 방은 꽉 찼어요 (최대 ${MAX_PARTICIPANTS_PER_ROOM}명)`,
 };
 
 function extractMsg(err: unknown): string {
