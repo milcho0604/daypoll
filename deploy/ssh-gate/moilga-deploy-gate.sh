@@ -15,6 +15,20 @@ REPO=/Volumes/milcho_ex/project/whenever
 
 case "${SSH_ORIGINAL_COMMAND:-}" in
   moilga-deploy)
+    # 같은 시각 배포 두 개가 한 폴더를 덮어쓰지 않게 잠근다(mkdir 은 원자적; macOS 엔 flock 없음).
+    # 키가 새어 배포를 연달아 부르는 경우도 여기서 하나씩만 돈다.
+    LOCK="$HOME/.moilga-deploy.lock"
+    if ! mkdir "$LOCK" 2>/dev/null; then
+      # 1시간 넘은 잠금은 죽은 배포가 남긴 것으로 보고 치운다
+      if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+        rm -rf "$LOCK"; mkdir "$LOCK"
+      else
+        echo "moilga-deploy-gate: 다른 배포가 진행 중" >&2; exit 75
+      fi
+    fi
+    SRC="$HOME/.moilga-deploy-src"
+    # 어디서 실패해도(git fetch 포함) .env.prod 사본이 든 임시 폴더와 잠금을 남기지 않는다
+    trap 'cd "$HOME"; rm -rf "$SRC" "$LOCK"' EXIT
     cd "$REPO"
     git fetch origin main --prune
     # 운영자 작업 체크아웃도 최대한 origin/main 으로 맞춘다 — 실패해도 배포엔 영향 없음
@@ -22,13 +36,11 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
       || echo "[deploy] checkout ff 스킵 (working tree dirty) — 빌드는 clean archive 사용"
     # 커밋된 것만 빌드한다(2026-07-19 작업 트리 오타 사건). compose 의 name: moilga 덕에
     # 다른 디렉터리에서 up 해도 같은 컨테이너/볼륨을 타겟한다.
-    SRC="$HOME/.moilga-deploy-src"
     rm -rf "$SRC"; mkdir -p "$SRC"
     git archive origin/main | tar -x -C "$SRC"
     cp "$REPO/.env.prod" "$SRC/.env.prod"   # gitignore 라 archive 에 없는 운영 시크릿
     cd "$SRC"
     docker-compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
-    cd "$HOME"; rm -rf "$SRC"
     ;;
   moilga-health)
     curl -fsS -m 5 http://127.0.0.1:3001/health >/dev/null

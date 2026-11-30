@@ -59,7 +59,7 @@ services:
     # 실측 244MiB·프로세스 12개 → 메모리 768m(약 3배), pids 256.
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m
     mem_limit: 768m
     pids_limit: 256
     environment:

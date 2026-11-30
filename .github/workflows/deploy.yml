@@ -46,9 +46,9 @@ jobs:
         run: |
           # 호스트 키는 미리 검증해 둔 값(SSH_KNOWN_HOSTS)만 믿는다 — accept-new 는 첫 연결의
           # 키를 무조건 받아들여, 중간자가 끼어들면 배포 키·명령이 그대로 넘어간다.
-          # 값 만들기: 맥미니 호스트 키를 직접 확인한 뒤 `ssh-keyscan -t ed25519 <SSH_HOST>` 출력을 저장.
+          # 값 만들기: 맥미니 호스트 키를 직접 확인한 뒤 맥미니 /etc/ssh/ssh_host_{ed25519,ecdsa}_key.pub 를 `* <type> <key>` 줄로 저장.
           if [ -z "${SSH_KNOWN_HOSTS//[[:space:]]/}" ]; then
-            echo "::error::SSH_KNOWN_HOSTS 시크릿이 비어 있습니다. 맥미니 호스트 키(ssh-keyscan 출력)를 저장한 뒤 다시 실행하세요." >&2
+            echo "::error::SSH_KNOWN_HOSTS 시크릿이 비어 있습니다. 맥미니 호스트 키 줄(* <type> <key>)을 저장한 뒤 다시 실행하세요." >&2
             exit 1
           fi
           mkdir -p ~/.ssh
