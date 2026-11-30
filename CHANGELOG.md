@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-30
+
 ### 보안
 - PIN 복원 동시 요청 우회 차단 — 실패 횟수를 검증 전에 먼저 예약해, 한꺼번에 쏜 요청이 전부 통과하던 구멍을 막음. 방당 동시 처리 3개 제한 ([#124](https://github.com/milcho0604/daypoll/pull/124))
 - PIN 복원 누적 상한을 DB 에 저장(배포·재시작에도 안 지워짐) — 방마다 30일에 PIN 검증 150회(닉네임·PIN만 두 방식 합산, 후보 수만큼 셈), 한 사람을 겨냥하는 닉네임 복원은 30일에 20회. 방 전체로 90일간 450회 이하라 4자리 PIN 을 맞힐 확률이 4.5% 이하. 30일이 지나면 풀리고, 이미 들어온 기기는 계속 쓸 수 있음. 성공하면 이번 시도만 되돌리고, PIN 만 넣는 복원은 PIN 보유자가 20명을 넘으면 닉네임을 요구 ([#124](https://github.com/milcho0604/daypoll/pull/124))
@@ -24,6 +26,7 @@
 
 ### 운영
 - CI/배포·컨테이너 보강 — 배포 키를 정해진 명령 3개로만 묶는 ssh 관문, 서드파티 액션을 커밋 SHA 로 고정, 워크플로 토큰 권한 최소화(`contents: read`), 배포 SSH 호스트 키 검증(`SSH_KNOWN_HOSTS`)과 실패 로그를 공개 Actions 대신 맥미니 파일로, API 컨테이너 읽기 전용 파일시스템·메모리/프로세스 상한, 이미지(postgres·backup·node) 다이제스트 고정 + Dependabot docker 갱신, API 이미지 앱 파일 root 소유, `.gitignore` 에 `.env.*`·`*.bak` 추가 ([#116](https://github.com/milcho0604/daypoll/pull/116))
+- 실행 이미지·CI 갱신 — API Node 24.22.1 → 24.22.3, Postgres 16.14 → 16.16, GitHub 액션(checkout·setup-node·pnpm·github-script·tailscale) 최신 메이저 ([#117](https://github.com/milcho0604/daypoll/pull/117)~[#123](https://github.com/milcho0604/daypoll/pull/123))
 
 ## [2.2.0] - 2026-11-21
 
@@ -226,7 +229,8 @@
 - 마감일, 방장 강퇴, PIN 으로 다른 기기 복원, 결과 캘린더(.ics), 공유 이미지(OG)
 - Socket.IO 실시간 반영, 어드민 페이지
 
-[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/milcho0604/daypoll/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/milcho0604/daypoll/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/milcho0604/daypoll/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/milcho0604/daypoll/compare/v1.6.0...v2.0.0
