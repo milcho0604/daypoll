@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasPlaceLink,
+  hasShareMarker,
   mapSearchLinks,
   parsePlaceShare,
   providerOf,
@@ -98,7 +100,403 @@ describe('parsePlaceShare', () => {
   });
 });
 
+// 실제 공유 문구 fixture.
+// 출처 표기: [확인] = 실제 사용자가 복사한 문구(공개 글·이슈에 있는 원문),
+//            [간접] = 링크 형식만 개발 문서·PR 로 확인, 문구는 만든 것,
+//            [추정] = 형식을 확인하지 못해 만든 입력 — 앱이 이렇게 줄 수도 있다는 방어용.
+// 확인 못 한 앱(iOS 네이버·PC 웹의 줄 구성)은 [추정]. 앱 업데이트로 바뀔 수 있다.
+describe('parsePlaceShare — 실제 공유 문구', () => {
+  // [확인] kakaotechcampus-4/ktc4-chungnam-2 issue #1046 댓글(카톡 실제 샘플, 2026-11-02)
+  it('네이버지도 앱 4줄 — 이름 / 도로명(숫자 든 길) + 층 / 링크', () => {
+    expect(
+      parsePlaceShare(
+        '[네이버지도]\n유소바 안국역점\n서울 종로구 창덕궁1길 32 1층\nhttps://naver.me/FvTH6o34',
+      ),
+    ).toEqual({
+      url: 'https://naver.me/FvTH6o34',
+      urls: ['https://naver.me/FvTH6o34'],
+      name: '유소바 안국역점',
+    });
+  });
+
+  // [확인] 같은 댓글. 마커 뒤 같은 줄에 이름, 주소 뒤 빈 줄, 괄호 동
+  it('카카오맵 앱 — 마커와 이름 한 줄, 주소 (대흥동), 빈 줄, kko.to', () => {
+    expect(
+      parsePlaceShare(
+        '[카카오맵] 우슬\n대전 중구 중앙로138번길 48 (대흥동)\n\nhttps://kko.to/UPShtpIfbq',
+      ),
+    ).toEqual({
+      url: 'https://kko.to/UPShtpIfbq',
+      urls: ['https://kko.to/UPShtpIfbq'],
+      name: '우슬',
+    });
+  });
+
+  // [확인] kakaotechcampus-4/ktc4-chungnam-2 PR #1443 설명
+  it('카카오맵 — 주소 끝 (성수동2가)', () => {
+    const r = parsePlaceShare(
+      '[카카오맵] 성수동대림창고갤러리\n서울 성동구 성수이로 78 1층 (성수동2가)\nhttps://kko.to/XUHbBr5jeL',
+    );
+    expect(r.name).toBe('성수동대림창고갤러리');
+    expect(r.url).toBe('https://kko.to/XUHbBr5jeL');
+  });
+
+  // [확인] 같은 PR — place.map.kakao.com 으로 공유하면 이름 + 주소가 한 줄(마커 없음)
+  it('카카오맵 장소 링크 — 마커 없이 "이름 주소" 한 줄', () => {
+    const r = parsePlaceShare(
+      '성수동대림창고갤러리 서울 성동구 성수이로 78 1층\nhttps://place.map.kakao.com/1038283810',
+    );
+    expect(r.name).toBe('성수동대림창고갤러리');
+    expect(r.url).toBe('https://place.map.kakao.com/1038283810');
+  });
+
+  // [확인] 클리앙 cm_iphonien/16427883 (2021) — http, 링크가 주소와 같은 줄, 이름에 "CD동"
+  it('카카오맵 — 이름에 "동" 이 있어도 주소로 안 본다, http 링크 보존', () => {
+    const r = parsePlaceShare(
+      '[카카오맵] H비지니스파크CD동 주차장\n\n서울 송파구 법원로9길 26 (문정동) http://kko.to/TS1uN74fB',
+    );
+    expect(r.name).toBe('H비지니스파크CD동 주차장');
+    expect(r.url).toBe('http://kko.to/TS1uN74fB');
+  });
+
+  // [확인] 카톡 지도 카드, PR #1443 설명 — 링크 없음
+  it('[지도] 이름 — 링크 없는 카드는 이름만', () => {
+    expect(parsePlaceShare('[지도] 성수동대림창고갤러리')).toEqual({
+      url: null,
+      urls: [],
+      name: '성수동대림창고갤러리',
+    });
+    expect(hasShareMarker('[지도] 성수동대림창고갤러리')).toBe(true);
+  });
+
+  // [확인] Threads @ccc_eat 게시글들 — 앱 공유 문구가 한 줄로 뭉개진 것
+  it.each([
+    ['[네이버지도] 서양면옥 연남 서울 마포구 연희로1길 43 1층 101호 https://naver.me/FLEHySag', '서양면옥 연남', 'https://naver.me/FLEHySag'],
+    ['[네이버지도] 익선애뜻 서울 종로구 돈화문로11다길 24 1층 익선애뜻 https://naver.me/xwoWDsfX', '익선애뜻', 'https://naver.me/xwoWDsfX'],
+    ['[네이버 지도] 꼭그닭 강남점 서울 강남구 봉은사로4길 37 지하 1층 https://naver.me/xjULp603', '꼭그닭 강남점', 'https://naver.me/xjULp603'],
+    ['[네이버 지도] 평안도식당 신촌점 서울 서대문구 연세로4길 12 1층 https://naver.me/xbjpsjAF', '평안도식당 신촌점', 'https://naver.me/xbjpsjAF'],
+    ['[네이버지도] 돈까스의집 서울 송파구 삼전로 100 1층 돈까스의집 https://naver.me/52cuXG18', '돈까스의집', 'https://naver.me/52cuXG18'],
+    ['[네이버지도] 스탠다드브레드 성수 서울 성동구 성수이로18길 37 1층 https://naver.me/xPYtLvZ6', '스탠다드브레드 성수', 'https://naver.me/xPYtLvZ6'],
+    ['[네이버지도] 마포식당 서울 마포구 신수동 81-17 https://naver.me/5ECWVdC6', '마포식당', 'https://naver.me/5ECWVdC6'],
+    ['[네이버지도] 언벤트커피 부산 수영구 광남로 192 1층 https://naver.me/FpwmT7ri', '언벤트커피', 'https://naver.me/FpwmT7ri'],
+  ])('네이버지도 한 줄 — %s', (text, name, url) => {
+    const r = parsePlaceShare(text);
+    expect(r.name).toBe(name);
+    expect(r.url).toBe(url);
+  });
+
+  // [확인] Threads — 두 개를 이어 붙인 글(@ccc_eat DXiivGDjzjx)
+  it('공유 문구 두 개가 한 줄에 — 링크 둘, 이름은 첫 가게', () => {
+    const r = parsePlaceShare(
+      '[네이버지도] 마포식당 서울 마포구 신수동 81-17 https://naver.me/5ECWVdC6 [네이버지도] 여우골 홍대점 서울 마포구 와우산로19길 9 2층 여우골 https://naver.me/xwoD0fsN',
+    );
+    expect(r.url).toBeNull();
+    expect(r.urls).toEqual(['https://naver.me/5ECWVdC6', 'https://naver.me/xwoD0fsN']);
+    expect(r.name).toBe('마포식당');
+  });
+
+  // [확인] Threads @nana.j_food DNuQMufZDL- — 리스트 공유. 이름이 시·도 이름으로 시작
+  it('저장 리스트 공유 — 이름이 "대전" 으로 시작해도 주소로 안 본다', () => {
+    const r = parsePlaceShare(
+      '[네이버 지도] 대전 맛집 리스트 (재방문한곳만) https://naver.me/58jH6CyP',
+    );
+    expect(r.name).toBe('대전 맛집 리스트 (재방문한곳만)');
+  });
+
+  // [확인] Threads @seachange2070 DSZUeTvE6Oj — 카카오맵 리스트 공유, 안내 문장
+  it('카카오맵 리스트 공유 — 안내 문장은 이름이 아니다', () => {
+    const r = parsePlaceShare(
+      '[카카오맵] 서울 연말결산 2025 TOP 100 장소를 확인해 보세요! https://kko.to/q8IUiQBheU',
+    );
+    expect(r.url).toBe('https://kko.to/q8IUiQBheU');
+    expect(r.name).toBeNull();
+  });
+});
+
+describe('parsePlaceShare — 링크만', () => {
+  it.each([
+    // [확인] kko.to 단축 링크 (디시 여행갤 글 / PR #193 의 301 → applink.map.kakao.com/place?id=)
+    'https://kko.to/Psz2YKiC_5',
+    'https://applink.map.kakao.com/place?id=1652547690',
+    // [확인] 검색 결과의 kko.kakao.com 단축 링크
+    'https://kko.kakao.com/T3Dfi_cCfY',
+    // [확인] naver.me 가 307 로 가는 곳 (OhJumWhat PR #32). PC 웹 주소창 복사도 이 모양
+    'https://map.naver.com/p/entry/place/1868364770',
+    // [간접] 모바일 플레이스 — firecrawl 문서에 입력 형식으로 있음
+    'https://m.place.naver.com/restaurant/1114913849/home',
+    'https://pcmap.place.naver.com/restaurant/1114913849/home',
+    // [간접] 카카오맵 PC 장소 페이지 (PR #1443)
+    'https://place.map.kakao.com/1038283810',
+  ])('%s — 링크만 채우고 이름은 비운다', (u) => {
+    expect(parsePlaceShare(u)).toEqual({ url: u, urls: [u], name: null });
+    expect(parsePlaceShare(`  ${u}\n`).url).toBe(u);
+  });
+});
+
+describe('parsePlaceShare — 이름 보존 (주소로 오판 금지)', () => {
+  // [추정] 입력. 번지처럼 보이는 숫자가 이름 안에 있는 경우
+  it.each([
+    '스타벅스 을지로3가점',
+    '스타벅스 을지로3가역점',
+    '1992 덮밥',
+    '이모네 곱창 2호점',
+    '카페 파리 1호점',
+    '남동 3호점',
+    '을지로 3가 노가리골목',
+    '종로3가 1번 출구 분식',
+    '서울 막걸리',
+    '제주 흑돼지 본점',
+    '대구 막창',
+    '서울역 맛집',
+    '맥도날드 서울역점',
+    '교촌치킨 대구 동성로점',
+    '앱솔루트 카페',
+    'Starbucks Gangnam R',
+    '7번 국도',
+    '성수 어니언 2층',
+  ])('"%s" 는 그대로 이름', (n) => {
+    expect(parsePlaceShare(n).name).toBe(n);
+    expect(
+      parsePlaceShare(`[카카오맵] ${n}\n서울 성동구 성수이로 78 1층\nhttps://kko.to/x`).name,
+    ).toBe(n);
+    expect(
+      parsePlaceShare(`[네이버지도] ${n} 서울 마포구 연희로1길 43 1층 https://naver.me/x`).name,
+    ).toBe(n);
+  });
+
+  it('주소·전화·상세 주소는 줄로 와도 이름이 아니다', () => {
+    for (const addr of [
+      '서울 마포구 연희로1길 43 1층 101호',
+      '서울특별시 중구 을지로 281',
+      '경기 성남시 분당구 판교역로 235',
+      '세종 한누리대로 2130',
+      '마포구 신수로 1',
+      '을지로13길 19',
+      '신수동 81-17',
+      '주소: 서울 마포구 신수동',
+      '1층',
+      '지하 1층 101호',
+      '(성수동2가)',
+      '02-123-4567',
+      '전화 042-123-4567',
+      '(02) 123-4567',
+      '1588-1234',
+    ]) {
+      expect(parsePlaceShare(`[네이버지도]\n${addr}\nhttps://naver.me/x`).name).toBeNull();
+    }
+  });
+
+  it('이름 뒤에 주소 없이 전화가 붙어도 자른다', () => {
+    expect(parsePlaceShare('우슬 042-123-4567 https://kko.to/x').name).toBe('우슬');
+  });
+});
+
+describe('parsePlaceShare — 표지·괄호·안내 문구 변형', () => {
+  it('이름에 대괄호가 붙은 경우 벗긴다', () => {
+    expect(
+      parsePlaceShare('[네이버지도]\n[가게]\n서울 마포구 연희로1길 43\nhttps://naver.me/x').name,
+    ).toBe('가게');
+    expect(parsePlaceShare('[카카오맵] [가게]\nhttps://kko.to/x').name).toBe('가게');
+    expect(parsePlaceShare('[가게] https://kko.to/x').name).toBe('가게');
+    expect(parsePlaceShare('【가게】\nhttps://kko.to/x').name).toBe('가게');
+  });
+
+  it('대괄호가 이름 일부면 그대로 둔다', () => {
+    expect(parsePlaceShare('[성수] 어니언 https://kko.to/x').name).toBe('[성수] 어니언');
+    expect(
+      parsePlaceShare('[네이버지도] [성수] 어니언 서울 성동구 아차산로9길 8 https://naver.me/x').name,
+    ).toBe('[성수] 어니언');
+  });
+
+  it('마커 변형 — 붙여쓰기·띄어쓰기·대소문자·영문', () => {
+    for (const m of [
+      '[네이버지도]',
+      '[네이버 지도]',
+      '[ 네이버지도 ]',
+      '[Naver Map]',
+      '[NAVER MAP]',
+      '[카카오맵]',
+      '[카카오 맵]',
+      '[KakaoMap]',
+      '[kakao map]',
+      '[지도]',
+    ]) {
+      expect(parsePlaceShare(`${m}\n우슬\nhttps://kko.to/x`).name).toBe('우슬');
+      expect(parsePlaceShare(`${m} 우슬\nhttps://kko.to/x`).name).toBe('우슬');
+      expect(parsePlaceShare(`${m} 우슬 https://kko.to/x`).name).toBe('우슬');
+    }
+  });
+
+  // [추정] 안내 줄 — 실제 앱 문구는 확인 못 했다. 이름으로 잡히지 않아야 한다.
+  it.each([
+    '카카오맵에서 확인하세요',
+    '카카오맵 앱에서 열기',
+    '네이버 지도에서 보기',
+    '네이버지도 앱으로 보기',
+    '네이버 지도 앱을 설치하세요',
+    '자세히 보기',
+    '길찾기',
+  ])('안내 줄 "%s" 는 이름이 아니다 (앞이든 뒤든)', (promo) => {
+    expect(parsePlaceShare(`[카카오맵] 우슬\n${promo}\nhttps://kko.to/x`).name).toBe('우슬');
+    expect(parsePlaceShare(`${promo}\n우슬\nhttps://kko.to/x`).name).toBe('우슬');
+    expect(parsePlaceShare(`${promo}\nhttps://kko.to/x`).name).toBeNull();
+  });
+
+  // 한 줄로 뭉개져 안내가 이름 뒤에 붙는 경우 — 지도 앱 이름으로 시작하는 안내만 꼬리로 자른다
+  it.each([
+    '카카오맵에서 확인하세요',
+    '카카오맵 앱에서 열기',
+    '네이버 지도에서 보기',
+    '네이버지도 앱으로 보기',
+    '네이버 지도 앱을 설치하세요',
+  ])('이름 뒤에 붙은 안내 꼬리 "%s" 는 자른다', (promo) => {
+    expect(parsePlaceShare(`[카카오맵] 우슬 ${promo} https://kko.to/x`).name).toBe('우슬');
+  });
+
+  it('"이름:" 같은 라벨은 떼고 값만', () => {
+    expect(parsePlaceShare('가게: 우슬\nhttps://kko.to/x').name).toBe('우슬');
+    expect(parsePlaceShare('상호명 : 우슬\nhttps://kko.to/x').name).toBe('우슬');
+  });
+
+  it('줄 중간·끝의 구분자·링크 앞뒤 공백 정리', () => {
+    expect(parsePlaceShare('우슬 - https://kko.to/x').name).toBe('우슬');
+    expect(parsePlaceShare('우슬 | https://kko.to/x').name).toBe('우슬');
+    expect(parsePlaceShare('https://kko.to/x — 우슬').name).toBe('우슬');
+  });
+});
+
+describe('parsePlaceShare — 링크 처리', () => {
+  it('끝 구두점·괄호·따옴표 제거, 쿼리·퍼센트 인코딩 보존', () => {
+    for (const [raw, want] of [
+      ['https://kko.to/x.', 'https://kko.to/x'],
+      ['(https://kko.to/x)', 'https://kko.to/x'],
+      ['"https://kko.to/x",', 'https://kko.to/x'],
+      ['<https://kko.to/x>', 'https://kko.to/x'],
+      ['https://kko.to/x!!', 'https://kko.to/x'],
+      ['https://kko.to/x…', 'https://kko.to/x'],
+      ['「https://kko.to/x」', 'https://kko.to/x'],
+      [
+        'https://map.naver.com/p/search/%EA%B3%B1%EC%B0%BD?c=15.00,0,0',
+        'https://map.naver.com/p/search/%EA%B3%B1%EC%B0%BD?c=15.00,0,0',
+      ],
+    ] as const) {
+      expect(parsePlaceShare(`우슬 ${raw}`).url).toBe(want);
+    }
+  });
+
+  it('짝이 맞는 괄호는 링크의 일부', () => {
+    expect(parsePlaceShare('https://map.kakao.com/link/map/가게(본점),37.5,127.0').url).toBe(
+      'https://map.kakao.com/link/map/가게(본점),37.5,127.0',
+    );
+  });
+
+  it('같은 링크 중복은 하나로 — 끝 슬래시·대소문자 호스트·http/https 차이 포함', () => {
+    const r = parsePlaceShare(
+      '우슬 https://kko.to/AbC\n[카카오맵] 우슬\nhttps://kko.to/AbC\nhttps://KKO.to/AbC/\nhttp://kko.to/AbC',
+    );
+    expect(r.urls).toEqual(['https://kko.to/AbC']);
+    expect(r.url).toBe('https://kko.to/AbC');
+  });
+
+  it('경로가 다르면 다른 링크 (대소문자 구분)', () => {
+    expect(parsePlaceShare('https://kko.to/AbC https://kko.to/abc').urls).toHaveLength(2);
+  });
+
+  // [간접] OhJumWhat PR #32 — 스킴 없이 붙인 naver.me 때문에 400 이 났던 사례
+  it('스킴 없는 지도 앱 링크는 https 를 붙여 링크로 (서버는 스킴 없는 링크를 거부한다)', () => {
+    expect(parsePlaceShare('우슬 naver.me/FvTH6o34')).toMatchObject({
+      url: 'https://naver.me/FvTH6o34',
+      name: '우슬',
+    });
+    expect(parsePlaceShare('kko.to/UPShtpIfbq').url).toBe('https://kko.to/UPShtpIfbq');
+    expect(parsePlaceShare('(map.naver.com/p/entry/place/1868364770)').url).toBe(
+      'https://map.naver.com/p/entry/place/1868364770',
+    );
+    expect(hasPlaceLink('우슬 naver.me/abc')).toBe(true);
+  });
+
+  it('스킴 없는 링크 — 위장 호스트·경로 속 호스트·모르는 호스트는 링크로 안 본다', () => {
+    for (const t of [
+      'naver.me.evil.example/x',
+      'evil.naver.me/x',
+      'xnaver.me/x',
+      'evil.example/naver.me/x',
+      'user@naver.me/x',
+      'naver.me',
+      'naver.me/',
+      'example.com/abc',
+      'instagram.com/abc', // 스킴 없는 SNS 는 이름으로 남긴다 (지도 앱 호스트만)
+    ]) {
+      expect(parsePlaceShare(t).urls).toEqual([]);
+    }
+  });
+
+  it('http 링크 안의 호스트 문자열은 중복으로 잡지 않는다', () => {
+    expect(parsePlaceShare('https://evil.example/naver.me/x').urls).toEqual([
+      'https://evil.example/naver.me/x',
+    ]);
+  });
+
+  it('폭 없는 문자(ZWSP·BOM)가 끼어도 링크·이름이 안 깨진다', () => {
+    const r = parsePlaceShare('﻿[네이버지도]​\n우슬​\nhttps://naver.me/​x​');
+    expect(r.name).toBe('우슬');
+    expect(r.url).toBe('https://naver.me/x');
+  });
+
+  it('NBSP·전각 공백으로 뭉개져도 나눈다', () => {
+    const r = parsePlaceShare(
+      '[카카오맵] 우슬　대전 중구 중앙로138번길 48 https://kko.to/x',
+    );
+    expect(r.name).toBe('우슬');
+  });
+
+  it('링크 없는 일반 글은 hasPlaceLink 가 false', () => {
+    expect(hasPlaceLink('그냥 삼겹살')).toBe(false);
+    expect(hasPlaceLink('우슬 https://kko.to/x')).toBe(true);
+  });
+});
+
 describe('providerOf', () => {
+  it('카카오·네이버 호스트 전부', () => {
+    for (const h of [
+      'map.kakao.com',
+      'place.map.kakao.com',
+      'm.map.kakao.com',
+      'applink.map.kakao.com',
+      'map.daum.net',
+      'm.map.daum.net',
+    ]) {
+      expect(providerOf(`https://${h}/x`)).toEqual({ label: '카카오맵', kind: 'map' });
+    }
+    for (const h of ['kko.to', 'kko.kakao.com']) {
+      expect(providerOf(`https://${h}/x`)).toEqual({ label: '카카오', kind: 'link' });
+    }
+    for (const h of ['map.naver.com', 'm.map.naver.com']) {
+      expect(providerOf(`https://${h}/x`)).toEqual({ label: '네이버 지도', kind: 'map' });
+    }
+    for (const h of ['m.place.naver.com', 'pcmap.place.naver.com']) {
+      expect(providerOf(`https://${h}/restaurant/1`)).toEqual({
+        label: '네이버 플레이스',
+        kind: 'map',
+      });
+    }
+    expect(providerOf('http://KKO.TO/x')?.label).toBe('카카오');
+  });
+
+  it('구글 지도 PC 링크는 경로까지 본다', () => {
+    expect(providerOf('https://www.google.com/maps/place/x')?.label).toBe('구글 지도');
+    expect(providerOf('https://www.google.com/search?q=x')?.label).toBe('google.com');
+    expect(providerOf('https://www.google.com.evil.example/maps')?.label).toBe(
+      'google.com.evil.example',
+    );
+  });
+
+  it('카카오 위장 호스트도 실제 호스트로 보인다', () => {
+    expect(providerOf('https://kko.to.evil.example/x')?.label).toBe('kko.to.evil.example');
+    expect(providerOf('https://evil.example/applink.map.kakao.com')?.label).toBe('evil.example');
+    expect(providerOf('https://map.kakao.com@evil.example/x')?.label).toBe('evil.example');
+  });
+
   it('정확한 호스트로만 판정', () => {
     expect(providerOf('https://map.naver.com/p/1')).toEqual({ label: '네이버 지도', kind: 'map' });
     expect(providerOf('https://place.map.kakao.com/1')?.label).toBe('카카오맵');
