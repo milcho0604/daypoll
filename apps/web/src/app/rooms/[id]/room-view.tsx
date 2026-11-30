@@ -1984,13 +1984,13 @@ function recoverMsg(err: unknown): string {
       const text = serverText(err);
       if (text.startsWith('pin recovery locked')) {
         return text.includes('provide nickname')
-          ? '비밀번호만으로 불러오기는 잠겼어요. 닉네임도 같이 넣어주세요.'
-          : '이 닉네임의 비밀번호 확인이 잠겼어요. 쓰던 기기에서 그대로 들어오거나, 방장에게 내보내기를 부탁한 뒤 다시 들어와주세요.';
+          ? '비밀번호만으로 불러오기는 한동안 잠겼어요. 닉네임도 같이 넣어주세요.'
+          : '복원이 한동안 잠겼어요. 처음 들어왔던 기기에서는 그대로 쓸 수 있어요.';
       }
       if (text.startsWith('too many concurrent')) {
         return '지금 시도가 몰렸어요. 잠깐 뒤에 다시 해주세요.';
       }
-      return '너무 많이 틀렸어요. 30분 뒤에 다시 시도해주세요.';
+      return '시도가 너무 많아요. 잠시 뒤에 다시 해주세요.';
     }
   }
   return extractMsg(err);

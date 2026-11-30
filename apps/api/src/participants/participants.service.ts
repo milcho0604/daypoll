@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
@@ -84,8 +85,14 @@ import { hashPin, verifyPin } from '../common/pin';
 import { secureEquals } from '../common/secure-compare';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 
+// advisory lock 키공간 구분용 네임스페이스(첫 번째 int4). 두 인자 형태는 한 인자(bigint) 형태와
+// 서로 다른 공간이라 e2e 직렬화 락 같은 다른 잠금과 안 겹친다. 잠금 순서는 항상 닉네임 → 방.
+const LOCK_NS_NICK = 0x4e49434b; // 'NICK'
+const LOCK_NS_CAP = 0x43415020; // 'CAP '
+
 @Injectable()
 export class ParticipantsService {
+  private readonly logger = new Logger(ParticipantsService.name);
   // PIN 닉네임당 lockout — IP-기반 rate limit 위에 닉네임 차원 추가 가드.
   // 공격자가 IP 회전으로 IP rate limit 을 피해도 같은 (방, 닉네임) 조합은
   // 5회 실패 시 30분 잠금. in-memory 라 재시작 시 리셋.
@@ -111,12 +118,21 @@ export class ParticipantsService {
   // 위 메모리 카운터는 배포·재시작 때마다 0 으로 돌아가고, IP 를 바꾸면 우회된다.
   // 4자리 PIN = 10,000 가지라, 시간·IP 와 무관하게 "누적 시도 횟수" 자체를 막아야 끝까지 안전하다.
   //  - 닉네임 경로: 참여자 한 명당 30일에 60회 (participants.pin_fail_count / pin_fail_since)
-  //  - PIN 만 넣는 경로: 방 하나당 30일에 120회 (rooms.pin_only_fail_count / pin_only_fail_since)
-  // 창이 30일 지나면 다음 시도가 카운트를 1 로 되돌리며 새 창을 연다.
-  // 계산: 방은 90일 뒤 정리되므로 창은 최대 3번 → 닉네임 60×3 = 180회 + PIN-only 120×3 = 360회
-  // = 540회 / 10,000 ≈ 5.4%. 이게 공격자가 방 수명 동안 한 대상의 PIN 을 맞힐 확률의 상한이다.
-  // (PIN-only 는 한 번의 추측이 방 안 PIN 보유자 전원을 동시에 검사하므로 대상 한 명 기준 1회 = 1/10,000.)
-  // 상한이 없으면 IP 만 바꿔도 100% 에 수렴한다. 성공하면 이번 요청의 예약 1회만 되돌려(환불)
+  //  - PIN 만 넣는 경로: 방 하나당 30일에 PIN 검증 120회 (rooms.pin_only_fail_count / pin_only_fail_since)
+  // 창이 30일 지나면 다음 시도가 카운트를 새로 시작한다.
+  // 세는 단위는 "요청" 이 아니라 "PIN 검증(scrypt) 횟수" 다: 닉네임 경로는 요청 1회 = 검증 1회,
+  // PIN-only 는 요청 1회가 후보 n 명(≤20)을 전부 검증하므로 방 카운터를 max(1, n) 만큼 올린다.
+  // (요청 수로 세면 후보 20명 방에서 한 추측이 20명에게 동시에 가는 걸 놓친다.)
+  //
+  // 계산 — 방은 90일 뒤 정리되므로 창은 최대 3번, 4자리 PIN 은 10,000 가지:
+  //  · 한 대상 기준: 닉네임 60×3 = 180 + PIN-only 요청 ≤ 120/n 개×3 (n=1 이 최악이라 360)
+  //    = 최대 540회 → 5.4%. 후보가 많을수록 PIN-only 몫은 줄어든다(n=20 이면 18회).
+  //  · 방 안 누군가 하나라도 (공격자가 닉네임을 다 알 때): 대상 n 명이 각자 닉네임 180회씩 +
+  //    PIN-only 검증 360회 → n=20 이면 약 3,960회 → 1-e^-0.396 ≈ 33% (90일 내내 쉬지 않고 시도할 때).
+  //    이 값은 PIN-only 가 아니라 "대상마다 따로 있는 닉네임 상한" 이 좌우한다.
+  //    닉네임 상한을 30 으로 낮추면 n=20 에서 약 19% 로 줄지만, 정상 사용자의 오타 여유도 준다.
+  //    지금은 60/120 을 유지한다 — 4자리 PIN 자체의 한계라 완전한 해법은 PIN 자릿수를 늘리는 것.
+  // 상한이 없으면 IP 만 바꿔도 100% 에 수렴한다. 성공하면 이번 요청이 예약한 만큼만 되돌려(환불)
   // 공격자가 쌓은 실패 기록은 지워지지 않는다. 정상 사용자는 오타 몇 번이라 상한에 닿지 않는다.
   // 받아들인 트레이드오프: 남이 일부러 틀려서 상한을 태우면 그 참여자의 "PIN 복원" 은 막힌다 —
   // 하지만 길어야 30일이면 풀린다(방장도 그때 다시 복원 가능). 그동안 이미 쓰던 기기의 토큰
@@ -182,14 +198,16 @@ export class ParticipantsService {
     const { finalNickname, participantId } = await withTransaction(
       this.pool,
       async (c) => {
-        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `nick:${roomId}:${base.toLowerCase()}`,
+        await c.query('SELECT pg_advisory_xact_lock($1::int, hashtext($2))', [
+          LOCK_NS_NICK,
+          `${roomId}:${base.toLowerCase()}`,
         ]);
         // 방 인원 상한. 닉네임이 다른 동시 입장은 위 잠금으로 직렬화되지 않으므로
         // 방 단위 잠금을 하나 더 잡고(투표 쪽 rooms FOR UPDATE 와 안 부딪치게 advisory 로),
         // 그 안에서 센다. 잠금 순서는 항상 닉네임 → 방이라 교착이 없다.
-        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `cap:${roomId}`,
+        await c.query('SELECT pg_advisory_xact_lock($1::int, hashtext($2))', [
+          LOCK_NS_CAP,
+          roomId,
         ]);
         const cnt = await c.query<{ n: number }>(
           'SELECT count(*)::int AS n FROM participants WHERE room_id = $1',
@@ -364,6 +382,7 @@ export class ParticipantsService {
     };
     let candidates: Cand[];
     let roomCounterReserved = false;
+    let roomCost = 1;
 
     if (nickname) {
       // 닉네임 경로 — 30일 상한을 DB 에서 원자적으로 예약(UPDATE ... RETURNING)한 뒤에만 검증한다.
@@ -429,12 +448,14 @@ export class ParticipantsService {
         );
       }
       if (found.rows.length > 0) {
+        // 방 카운터는 "요청" 이 아니라 PIN 검증 횟수로 센다 — 후보 n 명이면 n 만큼.
+        roomCost = Math.max(1, found.rows.length);
         const reserved = await this.pool.query(
           `UPDATE rooms SET
              pin_only_fail_count = CASE
                WHEN pin_only_fail_since IS NULL
                  OR pin_only_fail_since < now() - make_interval(days => $3)
-               THEN 1 ELSE pin_only_fail_count + 1 END,
+               THEN $4::int ELSE pin_only_fail_count + $4::int END,
              pin_only_fail_since = CASE
                WHEN pin_only_fail_since IS NULL
                  OR pin_only_fail_since < now() - make_interval(days => $3)
@@ -448,6 +469,7 @@ export class ParticipantsService {
             roomId,
             ParticipantsService.PIN_ROOM_ONLY_WINDOW_MAX,
             ParticipantsService.PIN_DB_WINDOW_DAYS,
+            roomCost,
           ],
         );
         if (reserved.rowCount === 0) {
@@ -469,21 +491,29 @@ export class ParticipantsService {
 
     if (matches.length === 1) {
       const row = matches[0];
+      // 메모리 환불을 먼저(동기) — 이후 DB 환불이 실패해도 이중 청구는 없다(카운터가 그대로 남을 뿐).
       refundOne();
-      // 닉네임 경로에서 예약한 1회만 환불 (0 으로 초기화하면 공격자의 누적이 같이 지워진다).
-      // PIN-only 경로는 닉네임 카운터를 건드리지 않았으니 환불할 것도 없다.
-      if (nickname) {
-        await this.pool.query(
-          `UPDATE participants SET pin_fail_count = GREATEST(pin_fail_count - 1, 0)
-            WHERE id = $1`,
-          [row.id],
-        );
-      }
-      if (roomCounterReserved) {
-        await this.pool.query(
-          `UPDATE rooms SET pin_only_fail_count = GREATEST(pin_only_fail_count - 1, 0)
-            WHERE id = $1`,
-          [roomId],
+      // DB 환불은 최선 노력: 정답을 맞힌 정상 사용자가 카운터 갱신 실패 때문에 500 을 받지 않게
+      // 실패하면 로그만 남기고 계속한다. 닉네임 경로는 이번 예약 1회만 환불한다(0 초기화는 공격자의
+      // 누적까지 지운다). PIN-only 경로는 예약한 검증 횟수(roomCost)만큼 환불한다.
+      try {
+        if (nickname) {
+          await this.pool.query(
+            `UPDATE participants SET pin_fail_count = GREATEST(pin_fail_count - 1, 0)
+              WHERE id = $1`,
+            [row.id],
+          );
+        }
+        if (roomCounterReserved) {
+          await this.pool.query(
+            `UPDATE rooms SET pin_only_fail_count = GREATEST(pin_only_fail_count - $2::int, 0)
+              WHERE id = $1`,
+            [roomId, roomCost],
+          );
+        }
+      } catch (err) {
+        this.logger.warn(
+          `pin refund failed (room ${roomId.slice(0, 3)}…): ${(err as Error).message}`,
         );
       }
 

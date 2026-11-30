@@ -3,7 +3,7 @@
 // 정규식 문자 클래스 "안쪽" 조각(문자열)으로 내보내 각 용도가 자기 규칙을 덧붙여 조립한다.
 
 // 방향 제어(LRE/RLE/PDF/LRO/RLO, LRI/RLI/FSI/PDI) — U+202E 같은 글자로 순서를 뒤집는 위장.
-export const BIDI_CONTROL_CLASS = '\\u202A-\\u202E\\u2066-\\u2069';
+export const BIDI_CONTROL_CLASS = '\\u061C\\u202A-\\u202E\\u2066-\\u2069';
 
 // 폭 없는/보이지 않는 글자.
 //  - U+00AD 소프트 하이픈, U+200B 폭 없는 공백, U+200C ZWNJ, U+200E/F 방향 표시
@@ -11,12 +11,12 @@ export const BIDI_CONTROL_CLASS = '\\u202A-\\u202E\\u2066-\\u2069';
 //  - U+3164 한글 채움, U+115F/U+1160 한글 초성·중성 채움, U+FFA0 반각 한글 채움
 //    (눈에는 빈칸인데 "글자가 있는" 이름·빈 이름을 만드는 데 쓰인다)
 //  - U+2800 점자 빈칸(눈에 빈칸), U+2028/2029 줄·문단 구분, U+034F 결합 문자 접합기,
-//    U+180E 몽골어 모음 구분자
+//    U+180E 몽골어 모음 구분자, U+FFFC 개체 대체 문자(네모 자리표시)
 // U+200D(ZWJ)는 일부러 뺐다: 👨\u200D👩\u200D👧 같은 이모지 결합에 쓰이는 정상 글자라서다.
 // 닉네임·제목은 ZWJ 를 "이모지 사이에 있을 때만" 허용하고(no-control.ts),
 // 링크는 어느 위치든 금지한다(place-url.ts).
 export const INVISIBLE_CHAR_CLASS =
-  '\\u00AD\\u200B\\u200C\\u200E\\u200F\\u2060-\\u2065\\uFEFF\\u3164\\u115F\\u1160\\uFFA0\\u2800\\u2028\\u2029\\u034F\\u180E';
+  '\\u00AD\\u200B\\u200C\\u200E\\u200F\\u2060-\\u2065\\uFEFF\\u3164\\u115F\\u1160\\uFFA0\\u2800\\u2028\\u2029\\u034F\\u180E\\uFFFC';
 
 // 태그 문자(U+E0020~E007F) — 화면에 안 보이는 ASCII 사본이라 글자를 숨겨 넣는 데 쓰인다.
 // 정상 용도는 하나뿐: 🏴(U+1F3F4) 뒤에 붙어 잉글랜드·스코틀랜드·웨일스 깃발 같은 하위 지역 깃발을
@@ -25,3 +25,10 @@ export const INVISIBLE_CHAR_CLASS =
 export const TAG_CHAR_CLASS = '\\u{E0020}-\\u{E007F}';
 export const TAG_SEQUENCE_BODY =
   '[\\u{E0030}-\\u{E0039}\\u{E0061}-\\u{E007A}]{2,6}\\u{E007F}';
+
+// "화면에 안 그려지는 글자" 의 원칙적 규칙: 유니코드 Default_Ignorable_Code_Point 전체
+// (소프트 하이픈·폭 없는 공백·변형 선택자 FE00~FE0F/E0100~E01EF·몽골어 FVS 180B~180F·
+//  한글 채움·U+17B4/17B5·악보 서식 1D173~1D17A·태그 문자 등). 위 명시 목록이 놓친 글자를
+// 한꺼번에 막는다. u 플래그 정규식에서만 쓸 수 있다. 예외(이모지 결합 ZWJ·이모지 뒤 변형 선택자·
+// 깃발 태그)는 no-control.ts 가 따로 허용한다.
+export const DEFAULT_IGNORABLE_CLASS = '\\p{Default_Ignorable_Code_Point}';

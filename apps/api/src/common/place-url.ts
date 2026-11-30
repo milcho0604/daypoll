@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { PLACE_URL_MAX } from '@whenever/shared';
 import {
   BIDI_CONTROL_CLASS,
+  DEFAULT_IGNORABLE_CLASS,
   INVISIBLE_CHAR_CLASS,
   TAG_CHAR_CLASS,
 } from './invisible-chars';
@@ -12,7 +13,7 @@ import {
 // (앞뒤 공백은 trim 으로 이미 걷어낸 뒤라, 남은 공백은 URL 한가운데에 있는 것)
 // 제어문자를 막는 게 목적이라 정규식에 제어문자 범위가 들어가는 건 의도다.
 const FORBIDDEN_CHARS = new RegExp(
-  `[\\u0000-\\u0020\\u007F-\\u009F${BIDI_CONTROL_CLASS}${INVISIBLE_CHAR_CLASS}${TAG_CHAR_CLASS}\\u200D]`,
+  `[\\u0000-\\u0020\\u007F-\\u009F${BIDI_CONTROL_CLASS}${INVISIBLE_CHAR_CLASS}${TAG_CHAR_CLASS}${DEFAULT_IGNORABLE_CLASS}\\u200D]`,
   'u',
 );
 

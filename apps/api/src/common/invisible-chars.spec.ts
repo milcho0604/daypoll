@@ -130,4 +130,52 @@ describe('보이지 않는 글자 (공용 목록)', () => {
   it('장소 링크는 이모지 결합이 필요 없어 ZWJ 도 거부', () => {
     expect(() => normalizePlaceUrl('https://naver.me/a\u200Db')).toThrow();
   });
+
+  describe('Default_Ignorable 원칙 규칙과 결합 문자', () => {
+    const cp = (...c: number[]) => String.fromCodePoint(...c);
+
+    it('이모지 뒤가 아닌 홀로 붙은 변형 선택자는 거부', () => {
+      expect(NO_CONTROL.test('지수' + cp(0xfe0f))).toBe(false);
+      expect(NO_CONTROL.test(cp(0xfe0f))).toBe(false);
+      expect(NO_CONTROL.test('a' + cp(0xfe0e))).toBe(false);
+      expect(NO_CONTROL.test('😀' + cp(0xfe0f) + cp(0xfe0f))).toBe(false);
+    });
+
+    it('이모지 뒤 변형 선택자·키캡은 허용 (❤️, 1️⃣)', () => {
+      expect(NO_CONTROL.test('\u2764' + cp(0xfe0f))).toBe(true);
+      expect(NO_CONTROL.test('1' + cp(0xfe0f, 0x20e3))).toBe(true);
+    });
+
+    it.each([
+      ['변형 선택자 보충 E0100', cp(0xe0100)],
+      ['변형 선택자 보충 E01EF', cp(0xe01ef)],
+      ['아랍 문자 표시 061C', cp(0x061c)],
+      ['크메르 17B4', cp(0x17b4)],
+      ['크메르 17B5', cp(0x17b5)],
+      ['몽골어 180B', cp(0x180b)],
+      ['몽골어 180D', cp(0x180d)],
+      ['몽골어 180F', cp(0x180f)],
+      ['악보 1D173', cp(0x1d173)],
+      ['악보 1D17A', cp(0x1d17a)],
+      ['개체 대체 FFFC', cp(0xfffc)],
+    ])('%s 는 거부', (_n, ch) => {
+      expect(NO_CONTROL.test('a' + ch + 'b')).toBe(false);
+      expect(NO_CONTROL.test(ch)).toBe(false);
+      expect(() => normalizePlaceUrl('https://naver.me/a' + ch)).toThrow();
+    });
+
+    it('결합 문자: 정상 글자 뒤는 허용 (é, NFD 한글)', () => {
+      expect(NO_CONTROL.test('e' + cp(0x0301))).toBe(true);
+      expect(NO_CONTROL.test('한글'.normalize('NFD'))).toBe(true);
+      expect(NO_CONTROL.test('민수'.normalize('NFD'))).toBe(true);
+    });
+
+    it('결합 문자로 시작하거나 결합 문자·공백만이면 거부', () => {
+      expect(NO_CONTROL.test(cp(0x0301))).toBe(false);
+      expect(NO_CONTROL.test(cp(0x0301) + 'a')).toBe(false);
+      expect(NO_CONTROL.test(cp(0x0301, 0x0302))).toBe(false);
+      expect(NO_CONTROL.test(' ' + cp(0x0301))).toBe(false);
+      expect(NO_CONTROL.test('   ')).toBe(false);
+    });
+  });
 });

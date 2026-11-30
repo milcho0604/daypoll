@@ -72,4 +72,22 @@ describe('scrubSentryEvent', () => {
     const event = { type: undefined } as unknown as ErrorEvent;
     expect(scrubSentryEvent(event)).toBe(event);
   });
+
+  it('스크럽 중 예외가 나면 이벤트는 보내되 request·breadcrumb 은 통째로 지운다', () => {
+    const event = {
+      type: undefined,
+      request: {
+        get url(): string {
+          throw new Error('boom');
+        },
+      },
+      breadcrumbs: [{ message: '/rooms/SECRETroom12' }],
+      transaction: 'POST /rooms/SECRETroom12',
+      exception: { values: [{ value: 'x /rooms/SECRETroom12' }] },
+    } as unknown as ErrorEvent;
+    const out = scrubSentryEvent(event);
+    expect(out.request).toBeUndefined();
+    expect(out.breadcrumbs).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain('SECRETroom12');
+  });
 });

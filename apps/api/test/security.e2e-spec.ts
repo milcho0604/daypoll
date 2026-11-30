@@ -304,6 +304,68 @@ describe('security hardening e2e', () => {
       expect(await roomOnlyCount(id)).toBe(0); // 1 로 리셋 후 환불
     });
 
+    it('PIN 만 넣는 경로는 후보 수만큼(PIN 검증 횟수) 방 카운터를 올리고, 성공하면 같은 만큼 환불', async () => {
+      const id = await newRoom();
+      await join(id, 'a', '1234');
+      await join(id, 'b', '5678');
+      await join(id, 'c', '9012');
+      await setRoom(id, 10, 1);
+      const wrong = await recover(id, { pin: '0000' });
+      expect(wrong.status).toBe(403);
+      expect(await roomOnlyCount(id)).toBe(13); // 후보 3명 → +3
+      const ok = await recover(id, { pin: '5678' }, '198.51.100.31');
+      expect(ok.status).toBe(201);
+      expect(ok.body.nickname).toBe('b');
+      expect(await roomOnlyCount(id)).toBe(13); // +3 예약, -3 환불
+
+      await setRoom(id, 118, 1);
+      const w2 = await recover(id, { pin: '0001' }, '198.51.100.32');
+      expect(w2.status).toBe(403); // 118 < 120 이라 통과, 121 로 넘어감
+      expect(await roomOnlyCount(id)).toBe(121);
+      const locked = await recover(id, { pin: '5678' }, '198.51.100.33');
+      expect(locked.status).toBe(429);
+    });
+
+    it('정답인데 DB 환불이 실패해도 500 이 아니라 복원된다 (메모리는 이중 청구 없음)', async () => {
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      await setNick(id, 5, 1);
+      const real = (
+        svc as unknown as {
+          pool: { query: (...a: unknown[]) => Promise<unknown> };
+        }
+      ).pool;
+      const orig = real.query.bind(real);
+      const spy = jest
+        .spyOn(real, 'query')
+        .mockImplementation((...args: unknown[]) => {
+          if (typeof args[0] === 'string' && args[0].includes('GREATEST')) {
+            return Promise.reject(new Error('db down'));
+          }
+          return orig(...args);
+        });
+      try {
+        const ok = await recover(
+          id,
+          { nickname: 'memo', pin: '1234' },
+          '203.0.113.60',
+        );
+        expect(ok.status).toBe(201);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await pinFailCount(id, 'memo')).toBe(6); // 환불 실패 → 예약분이 남음(이중 청구는 아님)
+      // 메모리 쪽은 환불돼 이 IP 의 실패 기록이 0 — 5번 틀려야 잠긴다
+      for (let i = 0; i < 4; i++) {
+        const r = await recover(
+          id,
+          { nickname: 'memo', pin: '900' + i },
+          '203.0.113.60',
+        );
+        expect(r.status).toBe(403);
+      }
+    });
+
     it('4번 틀린 멤버가 자기 PIN 으로 성공해도 IP 잠금 카운트는 안 지워진다', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
@@ -428,6 +490,11 @@ describe('security hardening e2e', () => {
       ['문단 구분 U+2029', 'a\u2029b'],
       ['결합 문자 접합기 U+034F', 'a\u034Fb'],
       ['몽골어 구분자 U+180E', 'a\u180Eb'],
+      ['홀로 붙은 변형 선택자', '지수\uFE0F'],
+      ['변형 선택자 보충 U+E0100', 'a\u{E0100}b'],
+      ['아랍 문자 표시 U+061C', 'a\u061Cb'],
+      ['개체 대체 U+FFFC', 'a\uFFFCb'],
+      ['결합 문자로 시작', '\u0301a'],
       ['숨은 태그 문자', '지수\u{E0061}\u{E0062}'],
     ])('닉네임에 %s 가 있으면 400', async (_n, nickname) => {
       const id = await newRoom();
@@ -440,6 +507,8 @@ describe('security hardening e2e', () => {
       expect((await join(id, '지수')).status).toBe(201);
       expect((await join(id, '👨\u200D👩\u200D👧')).status).toBe(201);
       expect((await join(id, '😀 민수')).status).toBe(201);
+      expect((await join(id, '\u2764\uFE0F')).status).toBe(201);
+      expect((await join(id, 'e\u0301')).status).toBe(201);
       // 잉글랜드 깃발(🏴 + gbeng 태그 + 취소 태그)
       expect(
         (
