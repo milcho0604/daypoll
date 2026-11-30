@@ -17,6 +17,11 @@
 - 서버 오류(5xx)를 Sentry 로 보고하고, 보고 주소의 방 id 는 지움 ([#124](https://github.com/milcho0604/daypoll/pull/124))
 - 거대한 숫자 id 는 500 대신 400 으로 응답 ([#124](https://github.com/milcho0604/daypoll/pull/124))
 
+### 성능
+- 투표하면 친구 화면에 더 빨리 반영돼요 — 변경이 생길 때마다 열려 있는 화면이 서버에 결과를 다시 물어보던 걸, 서버가 한 번 계산해 소켓으로 바로 밀어주는 방식으로 바꿔 왕복을 없앴어요(투표 1번당 요청 6건 → 1건). 한꺼번에 몰리는 투표는 묶어서 한 번만 계산해요 ([#125](https://github.com/milcho0604/daypoll/pull/125))
+- 마감 카운트다운이 매초 화면 전체를 다시 그리지 않고, 표시가 바뀌는 순간(분·시간·일 경계와 마감 순간)에만 갱신해요. 숨은 탭은 주기 조회를 쉬고, 방에 들어오면 서버가 현재 결과를 바로 보내줘서 첫 화면 직후 다시 조회하지 않으며, 내가 방금 저장한 표가 늦게 도착한 옛 결과 때문에 잠깐 되돌아 보이는 일이 없고, 실시간 연결 코드는 첫 화면 번들에서 빼 첫 로딩이 가벼워졌어요 ([#125](https://github.com/milcho0604/daypoll/pull/125))
+- 서버가 멈췄을 때 방 화면이 빈 채로 매달리지 않고 4초 안에 "서버 점검 중" 안내가 떠요. 브라우저 사전 확인(CORS preflight) 캐시는 10분 → 2시간 ([#125](https://github.com/milcho0604/daypoll/pull/125))
+
 ### 운영
 - CI/배포·컨테이너 보강 — 배포 키를 정해진 명령 3개로만 묶는 ssh 관문, 서드파티 액션을 커밋 SHA 로 고정, 워크플로 토큰 권한 최소화(`contents: read`), 배포 SSH 호스트 키 검증(`SSH_KNOWN_HOSTS`)과 실패 로그를 공개 Actions 대신 맥미니 파일로, API 컨테이너 읽기 전용 파일시스템·메모리/프로세스 상한, 이미지(postgres·backup·node) 다이제스트 고정 + Dependabot docker 갱신, API 이미지 앱 파일 root 소유, `.gitignore` 에 `.env.*`·`*.bak` 추가 ([#116](https://github.com/milcho0604/daypoll/pull/116))
 
