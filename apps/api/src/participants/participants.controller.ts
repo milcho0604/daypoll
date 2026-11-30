@@ -5,7 +5,6 @@ import {
   Get,
   Headers,
   Param,
-  ParseIntPipe,
   Post,
   Put,
   Req,
@@ -13,6 +12,7 @@ import {
 import type { Request } from 'express';
 import { HEADER_CLIENT_TOKEN, HEADER_CREATOR_TOKEN } from '@whenever/shared';
 import { clientIp } from '../common/client-ip';
+import { ParseIdPipe } from '../common/parse-id.pipe';
 import { RateLimitService } from '../common/rate-limit.service';
 import { JoinRoomDto, RecoverParticipantDto } from './dto/join-room.dto';
 import { UpdateAvailabilitiesDto } from './dto/update-availabilities.dto';
@@ -93,7 +93,7 @@ export class ParticipantsController {
   @Delete(':participantId')
   remove(
     @Param('roomId') roomId: string,
-    @Param('participantId', ParseIntPipe) participantId: number,
+    @Param('participantId', ParseIdPipe) participantId: number,
     @Headers(HEADER_CREATOR_TOKEN) creatorToken: string | undefined,
   ) {
     return this.participants.removeByCreator(
