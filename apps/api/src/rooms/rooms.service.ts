@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { Pool } from 'pg';
 import type {
@@ -26,13 +27,18 @@ import { PlacesService, type PlaceSnapshot } from './places.service';
 import { WeatherService } from './weather.service';
 
 @Injectable()
-export class RoomsService {
+export class RoomsService implements OnModuleInit {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly realtime: RealtimeGateway,
     private readonly weather: WeatherService,
     private readonly places: PlacesService,
   ) {}
+
+  // 소켓 결과 push 가 계산을 맡길 곳 — 공개 GET /results 와 똑같은 값을 쓴다.
+  onModuleInit() {
+    this.realtime.setResultsProvider((roomId) => this.getResults(roomId));
+  }
 
   async create(dto: CreateRoomDto): Promise<CreateRoomResponse> {
     // 생성 시점에 이미 지난 마감일이면 만들자마자 잠긴 방이 되므로 거부.
@@ -103,6 +109,8 @@ export class RoomsService {
   }
 
   async getDetail(roomId: string): Promise<RoomDetail> {
+    // 읽기 시작 시각 — 웹 데이터 캐시에 든 이 응답의 나이를 재는 기준(보수적으로 일찍 찍는다).
+    const generatedAt = new Date().toISOString();
     // 여섯 쿼리는 서로 의존이 없다 — 순차 await 면 왕복 6번, 병렬이면 1번 값.
     // (방이 없으면 나머지는 빈 결과로 끝나고 아래서 404 — 낭비는 미미하다)
     const [roomRes, datesRes, partCountRes, results, declined, places] =
@@ -167,6 +175,7 @@ export class RoomsService {
       confirmedDate,
       confirmedAt: room.confirmed_at ? room.confirmed_at.toISOString() : null,
       ...placeFields(places),
+      generatedAt,
     };
   }
 

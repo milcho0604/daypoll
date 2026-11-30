@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -14,6 +14,24 @@ import { ADMIN_TOKEN_MIN_LENGTH, secureEquals } from '../common/secure-compare';
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{8,16}$/;
 const MAX_ROOMS_PER_SOCKET = 20;
 const MAX_ADMIN_AUTH_FAILS = 5;
+
+// 결과 push 묶기 — 투표가 몰려도 방마다 계산은 한 번.
+// 마지막 변경 후 250ms 조용하면 보내고(trailing debounce), 계속 몰려도 첫 변경
+// 후 1초 안에는 반드시 보낸다(max wait).
+export const RESULTS_DEBOUNCE_MS = 250;
+export const RESULTS_MAX_WAIT_MS = 1000;
+
+// 결과를 계산해 주는 쪽(RoomsService)이 등록한다. 게이트웨이가 RoomsService 를
+// 직접 주입하면 RoomsService 가 게이트웨이를 주입하는 순환이 생겨서 콜백으로 푼다.
+export type ResultsProvider = (roomId: string) => Promise<unknown>;
+
+interface PendingResults {
+  firstAt: number;
+  timer: NodeJS.Timeout | null;
+  running: boolean;
+  dirty: boolean;
+  refreshMe: boolean;
+}
 
 // CORS_ORIGIN을 연결 시점에 lazy 평가한다.
 // (모듈 import 시점엔 ConfigModule의 .env 로딩이 아직 안 끝나 process.env가 비어있을 수 있다)
@@ -39,11 +57,13 @@ function allowedOrigins(): string[] {
     },
   },
 })
-export class RealtimeGateway implements OnGatewayInit {
+export class RealtimeGateway implements OnGatewayInit, OnModuleDestroy {
   @WebSocketServer()
   server!: Server;
 
   private readonly log = new Logger(RealtimeGateway.name);
+  private resultsProvider: ResultsProvider | null = null;
+  private readonly pendingResults = new Map<string, PendingResults>();
 
   afterInit() {
     this.log.log('socket.io ready');
@@ -77,8 +97,105 @@ export class RealtimeGateway implements OnGatewayInit {
     return { ok: true };
   }
 
-  emitResultsUpdated(roomId: string) {
-    this.server.to(`room:${roomId}`).emit('room:results_updated', { roomId });
+  setResultsProvider(fn: ResultsProvider) {
+    this.resultsProvider = fn;
+  }
+
+  onModuleDestroy() {
+    for (const p of this.pendingResults.values()) {
+      if (p.timer) clearTimeout(p.timer);
+    }
+    this.pendingResults.clear();
+  }
+
+  // 표·참여자·장소 등 "결과 화면" 값이 바뀌었다는 신호.
+  // 이벤트 이름과 `roomId` 는 예전 그대로(캐시된 옛 JS 는 이걸 보고 다시 조회한다).
+  // 여기에 방마다 한 번 계산한 `results`(공개 GET /results 와 같은 값)를 실어 보내서
+  // 방에 열려 있는 탭마다 GET /results 를 부르던 걸 없앤다.
+  // refreshMe: "내 것"(/me — 내 장소 👍)도 이 변경으로 달라질 수 있는 경우만 true.
+  emitResultsUpdated(roomId: string, opts: { refreshMe?: boolean } = {}) {
+    if (!this.resultsProvider) {
+      // 제공자 미등록(단위 테스트 등) — 예전 방식 그대로.
+      this.server
+        ?.to(`room:${roomId}`)
+        .emit('room:results_updated', { roomId });
+      return;
+    }
+    let p = this.pendingResults.get(roomId);
+    if (!p) {
+      p = {
+        firstAt: Date.now(),
+        timer: null,
+        running: false,
+        dirty: false,
+        refreshMe: false,
+      };
+      this.pendingResults.set(roomId, p);
+    }
+    if (opts.refreshMe) p.refreshMe = true;
+    if (p.running) {
+      // 계산 중에 또 바뀜 — 끝나면 한 번 더.
+      p.dirty = true;
+      return;
+    }
+    this.scheduleResultsFlush(roomId, p);
+  }
+
+  private scheduleResultsFlush(roomId: string, p: PendingResults) {
+    if (p.timer) clearTimeout(p.timer);
+    const sinceFirst = Date.now() - p.firstAt;
+    const delay = Math.max(
+      0,
+      Math.min(RESULTS_DEBOUNCE_MS, RESULTS_MAX_WAIT_MS - sinceFirst),
+    );
+    p.timer = setTimeout(() => void this.flushResults(roomId), delay);
+    // 대기 중인 타이머가 프로세스 종료를 붙잡지 않게
+    p.timer.unref?.();
+  }
+
+  private async flushResults(roomId: string) {
+    const p = this.pendingResults.get(roomId);
+    if (!p) return;
+    p.timer = null;
+    p.running = true;
+    p.dirty = false;
+    const refreshMe = p.refreshMe;
+    p.refreshMe = false;
+    const channel = `room:${roomId}`;
+    try {
+      // 구독자가 없으면 계산할 필요가 없다.
+      // (어댑터를 못 읽는 환경이면 구독자가 있다고 보고 계산한다)
+      const adapterRooms = this.server?.sockets?.adapter?.rooms;
+      const hasListeners = adapterRooms
+        ? (adapterRooms.get(channel)?.size ?? 0) > 0
+        : true;
+      if (hasListeners && this.resultsProvider) {
+        let results: unknown;
+        try {
+          results = await this.resultsProvider(roomId);
+        } catch (err) {
+          // 방이 지워졌거나 DB 오류 — 결과 없이 신호만 보내 클라이언트가 직접 조회하게 한다
+          // (방 삭제면 거기서 404 를 받는다). 예전 동작과 같다.
+          this.log.warn(
+            `results push compute failed (${roomId}): ${(err as Error)?.message}`,
+          );
+        }
+        this.server
+          ?.to(channel)
+          .emit(
+            'room:results_updated',
+            results === undefined ? { roomId } : { roomId, results, refreshMe },
+          );
+      }
+    } finally {
+      p.running = false;
+      if (p.dirty) {
+        p.firstAt = Date.now();
+        this.scheduleResultsFlush(roomId, p);
+      } else {
+        this.pendingResults.delete(roomId);
+      }
+    }
   }
 
   emitDeadlineUpdated(roomId: string, deadline: string | null) {

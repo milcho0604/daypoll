@@ -165,7 +165,8 @@ export class PlacesService {
       },
     );
 
-    this.realtime.emitResultsUpdated(roomId);
+    // 올린 사람 👍 가 같이 켜진다 — 같은 사람의 다른 기기는 /me 를 다시 받아야 한다.
+    this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     this.realtime.emitAdminEvent('place_added', { roomId, nickname, name });
     return { placeId };
   }
@@ -192,7 +193,8 @@ export class PlacesService {
       );
       await c.query(`DELETE FROM room_places WHERE id = $1`, [placeId]);
     });
-    this.realtime.emitResultsUpdated(roomId);
+    // 지워진 후보에 던진 모두의 👍 가 사라진다 — 열린 탭마다 내 👍(/me)도 다시 받는다.
+    this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     return { deleted: true };
   }
 
@@ -268,7 +270,8 @@ export class PlacesService {
         );
       }
     });
-    this.realtime.emitResultsUpdated(roomId);
+    // 같은 사람의 다른 기기에서 누른 👍 는 /me 로만 알 수 있다.
+    this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     return { placeId, voted: on };
   }
 

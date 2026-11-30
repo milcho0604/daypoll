@@ -26,6 +26,11 @@ export class ApiError extends Error {
 // 500 은 특정 엔드포인트 버그일 수 있어 "점검 중"으로 보지 않는다.
 const UNREACHABLE_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
 
+// 서버(SSR)에서 백엔드를 부를 때의 상한. 터널이 반쯤 죽어 응답이 안 오면 페이지가
+// 그대로 매달려(브라우저는 빈 화면) 있었다. 4초 안에 못 받으면 호출부의 catch 가
+// 기존 "서버 점검 중" 화면을 즉시 그린다. 정상 SSR 호출은 수십~수백 ms.
+export const SERVER_FETCH_TIMEOUT_MS = 4000;
+
 export const SERVER_STATUS_EVENT = 'moilga:server-status';
 
 // 서버 도달 여부를 앱 전역에 알린다 (ServiceStatus 팝업이 구독).
@@ -71,6 +76,14 @@ function cacheOptions(opts: ApiOptions): RequestInit & { next?: { revalidate: nu
   return opts.cache ? { cache: opts.cache } : {};
 }
 
+// 호출자가 signal 을 안 줬고 서버에서 도는 경우에만 타임아웃을 건다.
+// (브라우저는 사용자가 기다리거나 떠나면 되고, 폴링은 다음 주기에 다시 한다.)
+function serverTimeoutSignal(): AbortSignal | undefined {
+  return typeof window === 'undefined'
+    ? AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS)
+    : undefined;
+}
+
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   let res: Response;
   try {
@@ -78,7 +91,7 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
     // "simple request" 조건이 깨져 브라우저가 매 GET 앞에 OPTIONS(preflight)를
     // 보낸다 — 결과 폴링·날씨·헬스 전부 왕복 2배였다 (CDP 로 실측).
     // x-client-token 이 붙는 요청은 여전히 preflight 되지만, API 쪽
-    // Access-Control-Max-Age 로 10분에 한 번으로 줄인다.
+    // Access-Control-Max-Age(2시간, 브라우저 상한에 따라 최대) 로 가끔만 보낸다.
     res = await fetch(`${BASE_URL}${path}`, {
       method: opts.method ?? 'GET',
       headers: {
@@ -87,7 +100,7 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
       },
       body: opts.body != null ? JSON.stringify(opts.body) : undefined,
       ...cacheOptions(opts),
-      signal: opts.signal,
+      signal: opts.signal ?? serverTimeoutSignal(),
     });
   } catch (err) {
     // abort 는 사용자가 화면을 떠났거나 컴포넌트가 언마운트된 것 — 장애 아님.

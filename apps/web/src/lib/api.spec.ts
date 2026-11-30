@@ -45,3 +45,53 @@ describe('api() 실패 응답', () => {
     expect((err as ApiError).payload).toBeNull();
   });
 });
+
+// 서버(SSR)에서 백엔드가 멈추면 페이지가 매달리지 않게 4초 타임아웃을 건다.
+// 실패하면 호출부 catch 가 기존 "서버 점검 중" 화면을 그린다 (라우트가 동적이라 캐시되지 않음).
+describe('api() 서버 타임아웃', () => {
+  function captureSignal() {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('서버에서 signal 없이 부르면 타임아웃 signal 이 붙는다', async () => {
+    const fetchMock = captureSignal();
+    await api('/rooms/x');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal?.aborted).toBe(false);
+  });
+
+  it('호출자가 준 signal 은 그대로 쓴다', async () => {
+    const fetchMock = captureSignal();
+    const ctrl = new AbortController();
+    await api('/rooms/x', { signal: ctrl.signal });
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBe(ctrl.signal);
+  });
+
+  it('브라우저(window 있음)에서는 타임아웃을 걸지 않는다', async () => {
+    const fetchMock = captureSignal();
+    vi.stubGlobal('window', { dispatchEvent: () => true });
+    vi.stubGlobal('CustomEvent', class {});
+    await api('/rooms/x');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBeUndefined();
+  });
+
+  it('타임아웃이 나면 TimeoutError 가 그대로 던져진다 (호출부 catch 가 점검 화면)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('timeout', 'TimeoutError');
+      }),
+    );
+    const err = await api('/rooms/x').catch((e) => e);
+    expect((err as Error).name).toBe('TimeoutError');
+    expect(err).not.toBeInstanceOf(ApiError);
+  });
+});

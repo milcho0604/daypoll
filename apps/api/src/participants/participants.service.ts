@@ -749,7 +749,8 @@ export class ParticipantsService {
       return del.rowCount ?? 0;
     });
     if (deleted === 0) throw new NotFoundException('participant not found');
-    this.realtime.emitResultsUpdated(roomId);
+    // 쫓겨난 사람의 /me 가 달라진다 — 클라이언트가 /me 도 다시 받게 알린다.
+    this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     return { deleted: true };
   }
 

@@ -17,6 +17,7 @@ import {
   getMe,
   getResults,
   getRoom,
+  type RoomResults,
   joinRoom,
   kickParticipant,
   recoverParticipant,
@@ -29,7 +30,12 @@ import {
   updateDeadline,
   updateRegion,
 } from '@/lib/rooms';
-import { getSocket, joinRoomChannel, leaveRoomChannel } from '@/lib/socket';
+import {
+  canSkipInitialRefetch,
+  mergeResultsIntoRoom,
+  nextDeadlineTickDelay,
+  sameNumberSet,
+} from '@/lib/results-sync';
 import { readTokens, writeTokens } from '@/lib/tokens';
 import { recordRoom } from '@/lib/recent-rooms';
 import { formatDateKR } from '@/lib/format';
@@ -63,9 +69,12 @@ type Me = {
 export default function RoomView({
   roomId,
   initial,
+  initialAgeMs = null,
 }: {
   roomId: string;
   initial: RoomDetail;
+  // initial 데이터가 페이지를 만들 때 몇 ms 묵었는지(서버 계산). 모르면 null.
+  initialAgeMs?: number | null;
 }) {
   const [room, setRoom] = useState<RoomDetail>(initial);
   const [creatorToken, setCreatorToken] = useState<string | undefined>(undefined);
@@ -149,6 +158,13 @@ export default function RoomView({
   const placeChainRef = useRef(new Map<number, Promise<unknown>>());
   // 토글 직후 저장 확정 전까지 폴링이 낙관적 표시를 덮어쓰지 않게 막는 플래그
   const dirtyRef = useRef(false);
+  // dirty 중에 도착해 날짜 부분을 못 반영한 결과가 있는지 — 저장이 끝나면 한 번 맞춘다.
+  const skippedDatesRef = useRef(false);
+  // 최신 방 상태·소켓 연결 여부를 콜백에서 읽기 위한 ref
+  const roomRef = useRef(room);
+  const liveRef = useRef(false);
+  // /me 조회 순번 — 늦게 도착한 옛 /me 가 새 /me 를 덮지 않게
+  const meSeqRef = useRef(0);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 저장 세대 — 진행 중 저장이 완료됐을 때 그 사이 새 토글이 있었는지 판별
   const saveSeqRef = useRef(0);
@@ -210,6 +226,10 @@ export default function RoomView({
     clientTokenRef.current = clientToken;
   }, [clientToken]);
 
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+
   // 내 표 정보 로드
   useEffect(() => {
     if (!clientToken) return;
@@ -238,11 +258,31 @@ export default function RoomView({
     };
   }, [clientToken, roomId]);
 
-  // 결과/마감 동기화 — 소켓 push 와 폴링 fallback 이 공용으로 사용
+  // 결과를 방 상태에 반영 — 조회(tick)와 소켓 push 가 같은 길을 쓴다.
+  // 낙관적 표시 보호: 저장 확정 전엔 그 부분(날짜 순위·불참 / 장소 표)만 유지하고,
+  // 잠금·확정 같은 방 상태는 항상 반영한다. 바뀐 게 없으면 리렌더 자체를 안 한다.
+  // 반환: 장소 부분을 유지했는지(true 면 내 👍 도 건드리지 않는다).
+  const applyResults = useCallback((r: RoomResults, gen: number): boolean => {
+    const keepDates = dirtyRef.current;
+    const keepPlaces =
+      placeInflightRef.current > 0 || gen !== placeGenRef.current;
+    skippedDatesRef.current = keepDates;
+    if (r.deadline !== roomRef.current.deadline) setNow(Date.now());
+    setRoom((prev) => mergeResultsIntoRoom(prev, r, { keepDates, keepPlaces }));
+    return keepPlaces;
+  }, []);
+
+  const applyMyPlaceIds = useCallback((ids: number[] | undefined) => {
+    const next = new Set(ids ?? []);
+    setMyPlaceIds((prev) => (sameNumberSet(prev, next) ? prev : next));
+  }, []);
+
+  // 결과/마감 동기화 — 폴링 fallback·복귀·내 변경 직후가 쓴다 (소켓 push 는 아래 onResults).
   const tick = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
     const gen = placeGenRef.current;
     const token = clientTokenRef.current;
+    const meSeq = ++meSeqRef.current;
     try {
       // 내 👍 는 공개 voters 로 역산할 수 없다(불참 중 보존분, 다른 기기에서 누른 것).
       // 그래서 입장한 사람은 /me 도 같이 받아 버튼 상태를 서버에 맞춘다.
@@ -254,115 +294,151 @@ export default function RoomView({
       ]);
       if (seq < appliedSeqRef.current) return; // 더 새 응답이 이미 반영됨
       appliedSeqRef.current = seq;
-      // 저장 확정 전엔 그 부분(날짜 순위·불참 / 장소 표)만 낙관적 표시를 유지하고,
-      // 잠금·확정 같은 방 상태는 항상 반영한다. 예전엔 날짜 저장 중이면 통째로
-      // 건너뛰어, 그 사이 장소 확정·마감 변경을 놓칠 수 있었다.
-      const keepDates = dirtyRef.current;
-      const keepPlaces =
-        placeInflightRef.current > 0 || gen !== placeGenRef.current;
-      setRoom((prev) => ({
-        ...prev,
-        participantCount: r.participantCount,
-        deadline: r.deadline,
-        region: r.region,
-        ...(keepDates
-          ? {}
-          : {
-              results: r.results,
-              // declined 도 반영 — 빠뜨리면 남이 불참해도 "불참 N명" 배지가
-              // 새로고침 전까지 안 뜬다 (소켓/폴링이 tick 만 태우므로).
-              declined: r.declined,
-            }),
-        // 구버전 API 는 places 를 안 준다 — undefined 로 둬서 "기능 미지원" 을 유지.
-        ...(keepPlaces
-          ? {}
-          : {
-              places: r.places ?? prev.places,
-              confirmedPlaceId: r.confirmedPlaceId ?? null,
-              confirmedPlaceAt: r.confirmedPlaceAt ?? null,
-            }),
-        confirmedDateId: r.confirmedDateId,
-        confirmedDate: r.confirmedDate,
-        confirmedAt: r.confirmedAt,
-      }));
-      if (!keepPlaces && m) setMyPlaceIds(new Set(m.placeIds ?? []));
-      setNow(Date.now());
+      const keepPlaces = applyResults(r, gen);
+      if (!keepPlaces && m && meSeq === meSeqRef.current) {
+        applyMyPlaceIds(m.placeIds);
+      }
     } catch {
       /* silent */
     }
-  }, [roomId]);
+  }, [roomId, applyResults, applyMyPlaceIds]);
 
-  // 소켓 구독 — roomId 당 1회 join/leave (연결 토글마다 재구독하지 않게 폴링과 분리)
+  // 내 정보(/me)만 다시 — 소켓 push 가 "내 것도 바뀔 수 있음" 이라고 알린 때만 쓴다.
+  const refreshMine = useCallback(async () => {
+    const token = clientTokenRef.current;
+    if (!token) return;
+    const gen = placeGenRef.current;
+    const meSeq = ++meSeqRef.current;
+    try {
+      const m = await getMe(roomId, token);
+      if (!m || meSeq !== meSeqRef.current) return;
+      if (placeInflightRef.current > 0 || gen !== placeGenRef.current) return;
+      applyMyPlaceIds(m.placeIds);
+    } catch {
+      /* silent — 다음 폴링이 맞춘다 */
+    }
+  }, [roomId, applyMyPlaceIds]);
+
+  // 첫 페인트가 데이터 캐시(최대 30초 묵음)일 수 있어 마운트 직후 한 번 동기화.
+  // 단 서버가 알려준 데이터 나이가 충분히 신선하면(5초 미만) 건너뛴다.
+  // tick 은 async — setState 는 fetch 응답 후에만 일어나 cascading render 아님.
   useEffect(() => {
-    const socket = getSocket();
-    const onConnect = () => {
-      setLive(true);
-      joinRoomChannel(roomId);
-    };
-    const onDisconnect = () => setLive(false);
-    const onResults = () => void tick();
-    const onDeadline = (payload: { deadline: string | null }) => {
-      setRoom((prev) => ({ ...prev, deadline: payload.deadline }));
-      setNow(Date.now());
-    };
-    const onRegion = (payload: { region: RegionCode | null }) => {
-      // 방장이 지역을 켜고/끄면 열려있는 참여자 화면에도 날씨 카드 즉시 반영
-      setRoom((prev) => ({ ...prev, region: payload.region }));
-    };
-    const onDeleted = () => {
-      // 방이 어드민에 의해 삭제됨 — 홈으로 보낼지, 토스트로 알릴지. 일단 페이지 새로고침.
-      window.location.reload();
-    };
-    const onConfirmed = (payload: {
-      confirmedDateId: number | null;
-      confirmedDate: string | null;
-    }) => {
-      // 방장이 확정/해제하면 열려있는 참여자 화면에 즉시 배너 반영.
-      setRoom((prev) => ({
-        ...prev,
-        confirmedDateId: payload.confirmedDateId,
-        confirmedDate: payload.confirmedDate,
-        confirmedAt:
-          payload.confirmedDateId != null ? new Date().toISOString() : null,
-      }));
-      setNow(Date.now());
-    };
+    if (!canSkipInitialRefetch(initialAgeMs, performance.now())) void tick();
+    // initialAgeMs 는 첫 렌더 값만 의미가 있다 — 이후 prop 이 바뀌어도 재조회하지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
-    if (socket.connected) onConnect();
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-    socket.on('room:results_updated', onResults);
-    socket.on('room:deadline_updated', onDeadline);
-    socket.on('room:region_updated', onRegion);
-    socket.on('room:deleted', onDeleted);
-    socket.on('room:confirmed', onConfirmed);
-
-    // 첫 페인트가 ISR 캐시(최대 30초 묵음)일 수 있어 마운트 직후 한 번 동기화.
-    // tick 은 async — setState 는 fetch 응답 후에만 일어나 cascading render 아님.
-    void tick();
-
+  // 탭으로 돌아오면 즉시 맞춘다 (숨은 탭은 폴링을 쉰다 — 아래 폴링 effect).
+  useEffect(() => {
     const onVisible = () => {
-      if (!document.hidden) void tick();
+      if (document.hidden) return;
+      setNow(Date.now()); // 숨은 동안 타이머가 밀렸을 수 있다
+      void tick();
     };
     document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [tick]);
 
+  // 소켓 구독 — roomId 당 1회 join/leave (연결 토글마다 재구독하지 않게 폴링과 분리)
+  // socket.io-client 는 첫 하이드레이션 번들에서 빼려고 동적 import 한다.
+  // import 가 끝나기 전에 언마운트되면 아무것도 붙이지 않는다.
+  useEffect(() => {
+    let cancelled = false;
+    let detach: (() => void) | null = null;
+    void import('@/lib/socket').then(
+      ({ getSocket, joinRoomChannel, leaveRoomChannel }) => {
+        if (cancelled) return;
+        const socket = getSocket();
+        const onConnect = () => {
+          liveRef.current = true;
+          setLive(true);
+          joinRoomChannel(roomId);
+        };
+        const onDisconnect = () => {
+          liveRef.current = false;
+          setLive(false);
+        };
+        const onResults = (payload?: {
+          results?: RoomResults;
+          refreshMe?: boolean;
+        }) => {
+          const r = payload?.results;
+          // 옛 서버/옛 형식 — 신호만 온다. 예전처럼 직접 조회.
+          if (!r || !Array.isArray(r.results)) {
+            void tick();
+            return;
+          }
+          // 서버가 변경 직후 계산해 보낸 값이다. 이 순간 이전에 시작한 조회는
+          // 이보다 낡을 수 있으니 순번을 올려 버린다(늦게 와도 덮지 못하게).
+          const seq = ++fetchSeqRef.current;
+          appliedSeqRef.current = seq;
+          applyResults(r, placeGenRef.current);
+          // 내 정보(내 장소 👍)가 달라질 수 있는 변경일 때만 /me.
+          if (payload?.refreshMe) void refreshMine();
+        };
+        const onDeadline = (payload: { deadline: string | null }) => {
+          setRoom((prev) => ({ ...prev, deadline: payload.deadline }));
+          setNow(Date.now());
+        };
+        const onRegion = (payload: { region: RegionCode | null }) => {
+          // 방장이 지역을 켜고/끄면 열려있는 참여자 화면에도 날씨 카드 즉시 반영
+          setRoom((prev) => ({ ...prev, region: payload.region }));
+        };
+        const onDeleted = () => {
+          // 방이 어드민에 의해 삭제됨 — 홈으로 보낼지, 토스트로 알릴지. 일단 페이지 새로고침.
+          window.location.reload();
+        };
+        const onConfirmed = (payload: {
+          confirmedDateId: number | null;
+          confirmedDate: string | null;
+        }) => {
+          // 방장이 확정/해제하면 열려있는 참여자 화면에 즉시 배너 반영.
+          setRoom((prev) => ({
+            ...prev,
+            confirmedDateId: payload.confirmedDateId,
+            confirmedDate: payload.confirmedDate,
+            confirmedAt:
+              payload.confirmedDateId != null ? new Date().toISOString() : null,
+          }));
+          setNow(Date.now());
+        };
+
+        if (socket.connected) onConnect();
+        socket.on('connect', onConnect);
+        socket.on('disconnect', onDisconnect);
+        socket.on('room:results_updated', onResults);
+        socket.on('room:deadline_updated', onDeadline);
+        socket.on('room:region_updated', onRegion);
+        socket.on('room:deleted', onDeleted);
+        socket.on('room:confirmed', onConfirmed);
+
+        detach = () => {
+          socket.off('connect', onConnect);
+          socket.off('disconnect', onDisconnect);
+          socket.off('room:results_updated', onResults);
+          socket.off('room:deadline_updated', onDeadline);
+          socket.off('room:region_updated', onRegion);
+          socket.off('room:deleted', onDeleted);
+          socket.off('room:confirmed', onConfirmed);
+          leaveRoomChannel(roomId);
+        };
+      },
+    );
     return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('room:results_updated', onResults);
-      socket.off('room:deadline_updated', onDeadline);
-      socket.off('room:region_updated', onRegion);
-      socket.off('room:deleted', onDeleted);
-      socket.off('room:confirmed', onConfirmed);
-      leaveRoomChannel(roomId);
+      cancelled = true;
+      detach?.();
+      liveRef.current = false;
     };
-  }, [roomId, tick]);
+  }, [roomId, tick, applyResults, refreshMine]);
 
   // 폴링 — 소켓 살아있으면 30초 백업, 끊기면 4초
   useEffect(() => {
     const id = setInterval(
-      () => void tick(),
+      () => {
+        // 숨은 탭은 쉰다 — 돌아오면 visibilitychange 가 바로 한 번 맞춘다.
+        if (document.hidden) return;
+        void tick();
+      },
       live ? POLL_INTERVAL_MS_WHEN_LIVE : POLL_INTERVAL_MS_DEFAULT,
     );
     return () => clearInterval(id);
@@ -375,11 +451,25 @@ export default function RoomView({
     };
   }, []);
 
-  // D-day 1초마다 갱신 (마감 임박 표시용)
+  // 마감 표시용 시계. 라벨(D-n / n시간 / n분)은 분 단위로만 바뀌므로 매초 전체
+  // 화면을 다시 그리지 않고, 라벨이 바뀌는 경계(마지막 1시간은 매분)와 마감 순간
+  // (잠금 전환)에만 깨운다.
   useEffect(() => {
     if (!room.deadline) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    const deadlineMs = new Date(room.deadline).getTime();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      const delay = nextDeadlineTickDelay(deadlineMs, Date.now());
+      if (delay == null) return;
+      timer = setTimeout(() => {
+        setNow(Date.now());
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }, [room.deadline]);
 
   const sortedResults = useMemo<DateResult[]>(() => {
@@ -544,20 +634,19 @@ export default function RoomView({
       setError(extractMsg(err));
       return;
     }
-    // 저장은 이미 끝났다. 이 뒤의 결과 동기화가 실패해도 "저장 실패" 로 바꾸면
-    // 안 된다 — 표는 서버에 있고, 다음 폴링/소켓 push 가 순위를 맞춘다.
-    try {
-      const res = await getResults(roomId);
-      if (seq !== saveSeqRef.current) return;
-      setRoom((prev) => ({
-        ...prev,
-        results: res.results,
-        participantCount: res.participantCount,
-        deadline: res.deadline,
-        declined: res.declined,
-      }));
-    } catch {
-      /* 동기화 실패는 조용히 — 낙관적 표시가 이미 맞는 값이다 */
+    // 저장은 이미 끝났다. 순위는 서버가 방금 변경을 소켓으로 보내 주니(내 탭 포함)
+    // 따로 다시 조회하지 않는다. 다만 소켓이 끊겨 있거나, 저장하는 동안 도착한 push 를
+    // 날짜 부분만 못 반영했다면 한 번 직접 맞춘다. 실패해도 "저장 실패" 로 바꾸지
+    // 않는다 — 표는 서버에 있고 낙관적 표시가 이미 맞는 값이다.
+    syncAfterOwnWrite();
+  }
+
+  // 내 변경(날짜 표·불참)이 서버에 반영된 뒤의 결과 동기화.
+  // 소켓이 살아 있으면 서버 push 가 곧 오므로 조회를 생략한다.
+  function syncAfterOwnWrite() {
+    if (!liveRef.current || skippedDatesRef.current) {
+      skippedDatesRef.current = false;
+      void tick();
     }
   }
 
@@ -588,14 +677,7 @@ export default function RoomView({
     try {
       await setDecline(roomId, clientToken, next);
       dirtyRef.current = false;
-      const res = await getResults(roomId);
-      setRoom((prev) => ({
-        ...prev,
-        results: res.results,
-        participantCount: res.participantCount,
-        deadline: res.deadline,
-        declined: res.declined,
-      }));
+      syncAfterOwnWrite();
     } catch (err) {
       setError(extractMsg(err));
       // 롤백 — 낙관적으로 비운 선택까지 복원해야 이후 자동저장이

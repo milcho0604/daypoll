@@ -395,7 +395,7 @@ export class AdminService {
     await this.logAction('kick_participant', roomId, participantId, {
       nickname: r.rows[0].nickname,
     });
-    this.realtime.emitResultsUpdated(roomId);
+    this.realtime.emitResultsUpdated(roomId, { refreshMe: true });
     this.realtime.emitAdminEvent('participant_kicked', {
       roomId,
       participantId,

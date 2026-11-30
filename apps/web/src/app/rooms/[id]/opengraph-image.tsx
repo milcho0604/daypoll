@@ -18,7 +18,8 @@ export default async function OgImage({
   let votes = 0;
   let participantCount = 0;
   try {
-    const room = await getRoom(id);
+    // 크롤러가 긁을 때마다 API 를 부르지 않게 60초 데이터 캐시 (공유 카드 숫자는 그 정도로 충분)
+    const room = await getRoom(id, undefined, 60);
     title = room.title;
     participantCount = room.participantCount;
     const sorted = [...room.results].sort((a, b) => {

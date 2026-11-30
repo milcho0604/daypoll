@@ -31,21 +31,24 @@ export function getRoom(
   return api<RoomDetail>(`/rooms/${roomId}`, { signal, revalidate });
 }
 
+// 공개 GET /results 응답 — 소켓 `room:results_updated` 의 `results` 도 같은 모양이다.
+export interface RoomResults {
+  results: DateResult[];
+  participantCount: number;
+  deadline: string | null;
+  region: RegionCode | null;
+  declined: Voter[];
+  confirmedDateId: number | null;
+  confirmedDate: string | null;
+  confirmedAt: string | null;
+  // 구버전 API(배포 순서가 어긋난 몇 분)엔 없다 — 호출부가 ?? 로 받는다.
+  places?: PlaceResult[];
+  confirmedPlaceId?: number | null;
+  confirmedPlaceAt?: string | null;
+}
+
 export function getResults(roomId: string, signal?: AbortSignal) {
-  return api<{
-    results: DateResult[];
-    participantCount: number;
-    deadline: string | null;
-    region: RegionCode | null;
-    declined: Voter[];
-    confirmedDateId: number | null;
-    confirmedDate: string | null;
-    confirmedAt: string | null;
-    // 구버전 API(배포 순서가 어긋난 몇 분)엔 없다 — 호출부가 ?? 로 받는다.
-    places?: PlaceResult[];
-    confirmedPlaceId?: number | null;
-    confirmedPlaceAt?: string | null;
-  }>(`/rooms/${roomId}/results`, { signal });
+  return api<RoomResults>(`/rooms/${roomId}/results`, { signal });
 }
 
 export function joinRoom(roomId: string, body: JoinRoomRequest) {
