@@ -6,8 +6,18 @@ export function scrubRoomId(text: string): string {
   return text.replace(/\/rooms\/[^/?#\s"']+/g, '/rooms/:id');
 }
 
+// 문자열·배열·객체 안의 모든 문자열에서 방 id 를 지운다 (깊이 제한 — 순환 참조 방어).
+function scrubDeep(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return scrubRoomId(value);
+  if (depth >= 5 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = scrubDeep(v, depth + 1);
+  return out;
+}
+
 // Sentry beforeSend 용 — 헤더·쿠키·본문(닉네임·PIN·토큰이 들어갈 수 있음)과
-// URL 속 방 id 를 제거한다. 예외 객체 자체는 건드리지 않는다.
+// URL·메시지 속 방 id 를 제거한다. 예외 객체 자체는 건드리지 않는다.
 export function scrubSentryEvent(event: ErrorEvent): ErrorEvent {
   if (event.request) {
     delete event.request.headers;
@@ -17,16 +27,13 @@ export function scrubSentryEvent(event: ErrorEvent): ErrorEvent {
     if (event.request.url) event.request.url = scrubRoomId(event.request.url);
   }
   if (event.transaction) event.transaction = scrubRoomId(event.transaction);
-  if (event.breadcrumbs) {
-    for (const b of event.breadcrumbs) {
-      if (b.message) b.message = scrubRoomId(b.message);
-      const d = b.data;
-      if (d) {
-        for (const k of Object.keys(d)) {
-          if (typeof d[k] === 'string') d[k] = scrubRoomId(d[k]);
-        }
-      }
-    }
+  if (event.message) event.message = scrubRoomId(event.message);
+  for (const ex of event.exception?.values ?? []) {
+    if (ex.value) ex.value = scrubRoomId(ex.value);
+  }
+  for (const b of event.breadcrumbs ?? []) {
+    if (b.message) b.message = scrubRoomId(b.message);
+    if (b.data) b.data = scrubDeep(b.data) as typeof b.data;
   }
   return event;
 }

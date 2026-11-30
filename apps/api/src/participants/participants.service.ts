@@ -107,20 +107,24 @@ export class ParticipantsService {
   static readonly PIN_ROOM_MAX_FAILURES = 30;
   static readonly PIN_NICKNAME_MAX_FAILURES = 20;
 
-  // ── 재시작해도 안 지워지는 평생 상한 (DB, 마이그레이션 0017) ─────────────────────
+  // ── 재시작해도 안 지워지는 30일 롤링 상한 (DB, 마이그레이션 0017) ────────────────
   // 위 메모리 카운터는 배포·재시작 때마다 0 으로 돌아가고, IP 를 바꾸면 우회된다.
   // 4자리 PIN = 10,000 가지라, 시간·IP 와 무관하게 "누적 시도 횟수" 자체를 막아야 끝까지 안전하다.
-  //  - 닉네임 경로: 참여자 한 명당 누적 100회 (participants.pin_fail_count)
-  //  - PIN 만 넣는 경로: 방 하나당 누적 200회 (rooms.pin_only_fail_count)
-  // PIN-only 는 한 번의 추측으로 방 안의 PIN 보유자 전원을 동시에 검사하므로, 대상 한 명 기준으로
-  // 추측 1회 = 1/10,000 이고 이 경로의 몫은 200/10,000 = 2%. 닉네임 경로 100/10,000 = 1% 와 합쳐
-  // 공격자가 한 대상의 PIN 을 맞힐 평생 확률은 ≤ ~3% 다. (상한 없이는 IP 만 바꾸면 100% 에 수렴)
-  // 성공하면 카운터를 되돌려(닉네임: 0, PIN-only: 1 환불) 정상 사용자는 쌓이지 않는다.
-  // 받아들인 트레이드오프: 남이 일부러 틀려서 상한을 태우면 그 참여자의 "PIN 복원" 은 막힌다.
-  // 이미 쓰던 기기의 토큰(localStorage)은 그대로라 투표 자체는 계속되고, 닉네임을 같이 넣는
-  // 경로도 별개 카운터라 PIN-only 가 잠겨도 열려 있다. 잠긴 사람은 방장이 내보낸 뒤 다시 입장하면 된다.
-  static readonly PIN_NICKNAME_LIFETIME_MAX = 100;
-  static readonly PIN_ROOM_ONLY_LIFETIME_MAX = 200;
+  //  - 닉네임 경로: 참여자 한 명당 30일에 60회 (participants.pin_fail_count / pin_fail_since)
+  //  - PIN 만 넣는 경로: 방 하나당 30일에 120회 (rooms.pin_only_fail_count / pin_only_fail_since)
+  // 창이 30일 지나면 다음 시도가 카운트를 1 로 되돌리며 새 창을 연다.
+  // 계산: 방은 90일 뒤 정리되므로 창은 최대 3번 → 닉네임 60×3 = 180회 + PIN-only 120×3 = 360회
+  // = 540회 / 10,000 ≈ 5.4%. 이게 공격자가 방 수명 동안 한 대상의 PIN 을 맞힐 확률의 상한이다.
+  // (PIN-only 는 한 번의 추측이 방 안 PIN 보유자 전원을 동시에 검사하므로 대상 한 명 기준 1회 = 1/10,000.)
+  // 상한이 없으면 IP 만 바꿔도 100% 에 수렴한다. 성공하면 이번 요청의 예약 1회만 되돌려(환불)
+  // 공격자가 쌓은 실패 기록은 지워지지 않는다. 정상 사용자는 오타 몇 번이라 상한에 닿지 않는다.
+  // 받아들인 트레이드오프: 남이 일부러 틀려서 상한을 태우면 그 참여자의 "PIN 복원" 은 막힌다 —
+  // 하지만 길어야 30일이면 풀린다(방장도 그때 다시 복원 가능). 그동안 이미 쓰던 기기의 토큰
+  // (localStorage)은 그대로라 투표는 계속되고, PIN-only 가 잠겨도 닉네임을 같이 넣는 경로는
+  // 별개 카운터라 열려 있다.
+  static readonly PIN_NICKNAME_WINDOW_MAX = 60;
+  static readonly PIN_ROOM_ONLY_WINDOW_MAX = 120;
+  static readonly PIN_DB_WINDOW_DAYS = 30;
   // PIN 만 넣는 요청 한 번이 scrypt 를 몇 번 돌리는지 묶는다 — 후보가 이보다 많으면 검증하지 않고
   // 닉네임을 요구한다 (PIN 과 무관한 응답이라 아무것도 새지 않는다).
   static readonly PIN_ONLY_MAX_CANDIDATES = 20;
@@ -286,7 +290,7 @@ export class ParticipantsService {
     // 2) IP 무관 상한 — 닉네임 경로는 (방, 닉네임) 1시간 20회, PIN 만 넣는 경로는 방 1시간 30회.
     //    IP/대역을 바꿔 가며 1) 을 피하는 대입을 막는다 (4자리 = 1만 가지).
     //    PIN 만 넣는 경로가 막혀도 닉네임을 같이 넣으면 복원할 수 있다.
-    // 3) 평생 상한(DB) — 위 둘은 재시작하면 지워지므로 PIN_*_LIFETIME_MAX 참고.
+    // 3) 30일 롤링 상한(DB) — 위 둘은 재시작하면 지워지므로 PIN_*_WINDOW_MAX 참고.
     //
     // 중요: 1)·2) 는 첫 await 이전에 "예약"한다. 실패 기록을 DB 조회·scrypt 뒤에 하면, 동시에
     // 쏜 N 개 요청이 전부 카운트 0 을 보고 통과해 상한이 무력화된다. 그래서 모든 시도를 일단
@@ -337,14 +341,11 @@ export class ParticipantsService {
     if (w) w.count += 1;
     else this.pinWindows.set(windowKey, { count: 1, start: now });
 
-    // 환불 1: 성공 — IP 엔트리 삭제(정상 사용자의 오타 이력 청산) + 창 카운트 1 감소.
-    const refundSuccess = () => {
-      this.pinFailures.delete(key);
-      const cur = this.pinWindows.get(windowKey);
-      if (cur && cur.count > 0) cur.count -= 1;
-    };
-    // 환불 2: 아무것도 드러나지 않은 거절(후보 과다 409) — 시도 1회만 되돌린다.
-    const refundNoReveal = () => {
+    // 환불: 이번 요청이 예약한 1회만 되돌린다 — 성공이든(정상 사용자) 아무것도 드러나지 않은
+    // 거절(후보 과다 409)이든 같다. IP 엔트리를 통째로 지우면, 4번 틀린 멤버가 자기 PIN 으로
+    // 한 번 성공해 5회/30분 잠금을 풀 수 있다. 이번 예약이 잠금을 걸었다면 그 잠금만 푼다
+    // (이미 잠겨 있었다면 위에서 429 로 끝났으므로 여기 오지 않는다).
+    const refundOne = () => {
       const cur = this.pinFailures.get(key);
       if (cur) {
         cur.count -= 1;
@@ -365,15 +366,30 @@ export class ParticipantsService {
     let roomCounterReserved = false;
 
     if (nickname) {
-      // 닉네임 경로 — 평생 상한을 DB 에서 원자적으로 예약(UPDATE ... RETURNING)한 뒤에만 검증한다.
-      // 동시 요청이 몇 개든 100 을 넘겨 통과할 수 없다.
+      // 닉네임 경로 — 30일 상한을 DB 에서 원자적으로 예약(UPDATE ... RETURNING)한 뒤에만 검증한다.
+      // 동시 요청이 몇 개든 상한을 넘겨 통과할 수 없다. 창이 지났으면 같은 UPDATE 가 카운트를 1 로 되돌린다.
       const nick = nickname.trim();
       const reserved = await this.pool.query<Cand>(
-        `UPDATE participants SET pin_fail_count = pin_fail_count + 1
+        `UPDATE participants SET
+           pin_fail_count = CASE
+             WHEN pin_fail_since IS NULL
+               OR pin_fail_since < now() - make_interval(days => $4)
+             THEN 1 ELSE pin_fail_count + 1 END,
+           pin_fail_since = CASE
+             WHEN pin_fail_since IS NULL
+               OR pin_fail_since < now() - make_interval(days => $4)
+             THEN now() ELSE pin_fail_since END
           WHERE room_id = $1 AND nickname = $2 AND pin_hash IS NOT NULL
-            AND pin_fail_count < $3
+            AND (pin_fail_count < $3
+                 OR pin_fail_since IS NULL
+                 OR pin_fail_since < now() - make_interval(days => $4))
         RETURNING id::text, nickname, client_token, pin_hash`,
-        [roomId, nick, ParticipantsService.PIN_NICKNAME_LIFETIME_MAX],
+        [
+          roomId,
+          nick,
+          ParticipantsService.PIN_NICKNAME_WINDOW_MAX,
+          ParticipantsService.PIN_DB_WINDOW_DAYS,
+        ],
       );
       if (reserved.rowCount === 0) {
         const exists = await this.pool.query(
@@ -406,7 +422,7 @@ export class ParticipantsService {
       if (found.rows.length > max) {
         // 후보가 너무 많아 검증 비용이 커진다 — 검증하지 않고 닉네임을 요구한다.
         // PIN 과 무관한 응답이라 아무것도 드러나지 않으므로 예약을 되돌린다.
-        refundNoReveal();
+        refundOne();
         throw new HttpException(
           'multiple matches — provide nickname',
           HttpStatus.CONFLICT,
@@ -414,10 +430,25 @@ export class ParticipantsService {
       }
       if (found.rows.length > 0) {
         const reserved = await this.pool.query(
-          `UPDATE rooms SET pin_only_fail_count = pin_only_fail_count + 1
-            WHERE id = $1 AND pin_only_fail_count < $2
+          `UPDATE rooms SET
+             pin_only_fail_count = CASE
+               WHEN pin_only_fail_since IS NULL
+                 OR pin_only_fail_since < now() - make_interval(days => $3)
+               THEN 1 ELSE pin_only_fail_count + 1 END,
+             pin_only_fail_since = CASE
+               WHEN pin_only_fail_since IS NULL
+                 OR pin_only_fail_since < now() - make_interval(days => $3)
+               THEN now() ELSE pin_only_fail_since END
+            WHERE id = $1
+              AND (pin_only_fail_count < $2
+                   OR pin_only_fail_since IS NULL
+                   OR pin_only_fail_since < now() - make_interval(days => $3))
           RETURNING 1`,
-          [roomId, ParticipantsService.PIN_ROOM_ONLY_LIFETIME_MAX],
+          [
+            roomId,
+            ParticipantsService.PIN_ROOM_ONLY_WINDOW_MAX,
+            ParticipantsService.PIN_DB_WINDOW_DAYS,
+          ],
         );
         if (reserved.rowCount === 0) {
           throw new HttpException(
@@ -438,11 +469,16 @@ export class ParticipantsService {
 
     if (matches.length === 1) {
       const row = matches[0];
-      refundSuccess();
-      await this.pool.query(
-        `UPDATE participants SET pin_fail_count = 0 WHERE id = $1`,
-        [row.id],
-      );
+      refundOne();
+      // 닉네임 경로에서 예약한 1회만 환불 (0 으로 초기화하면 공격자의 누적이 같이 지워진다).
+      // PIN-only 경로는 닉네임 카운터를 건드리지 않았으니 환불할 것도 없다.
+      if (nickname) {
+        await this.pool.query(
+          `UPDATE participants SET pin_fail_count = GREATEST(pin_fail_count - 1, 0)
+            WHERE id = $1`,
+          [row.id],
+        );
+      }
       if (roomCounterReserved) {
         await this.pool.query(
           `UPDATE rooms SET pin_only_fail_count = GREATEST(pin_only_fail_count - 1, 0)

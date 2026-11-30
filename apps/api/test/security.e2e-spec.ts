@@ -6,7 +6,7 @@ import * as pinModule from '../src/common/pin';
 import { ParticipantsService } from '../src/participants/participants.service';
 import { closeTestPool, getTestPool, resetDb } from './setup';
 
-// 보안 보강 e2e — PIN 복원 동시성·평생 상한, 방 인원 상한, 보이지 않는 글자, 거대한 id.
+// 보안 보강 e2e — PIN 복원 동시성·30일 롤링 상한, 방 인원 상한, 보이지 않는 글자, 거대한 id.
 describe('security hardening e2e', () => {
   let app: INestApplication;
   let baseUrl: string;
@@ -185,18 +185,30 @@ describe('security hardening e2e', () => {
     });
   });
 
-  // ---------- 1c. 평생 상한 ----------
-  describe('PIN recover — 평생 상한(DB)', () => {
-    it('닉네임 경로: 99 → 한 번 더 틀리면 잠기고, 메모리를 비우거나 다른 IP 여도 scrypt 없이 429', async () => {
+  // ---------- 1c. 30일 롤링 상한 ----------
+  describe('PIN recover — 30일 롤링 상한(DB)', () => {
+    const setNick = (id: string, count: number, daysAgo: number) =>
+      pool().query(
+        `UPDATE participants SET pin_fail_count = $2,
+           pin_fail_since = now() - make_interval(days => $3)
+         WHERE room_id=$1`,
+        [id, count, daysAgo],
+      );
+    const setRoom = (id: string, count: number, daysAgo: number) =>
+      pool().query(
+        `UPDATE rooms SET pin_only_fail_count = $2,
+           pin_only_fail_since = now() - make_interval(days => $3)
+         WHERE id=$1`,
+        [id, count, daysAgo],
+      );
+
+    it('닉네임 경로: 59 → 한 번 더 틀리면 잠기고, 메모리를 비우거나 다른 IP 여도 scrypt 없이 429', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await pool().query(
-        'UPDATE participants SET pin_fail_count = 99 WHERE room_id=$1',
-        [id],
-      );
+      await setNick(id, 59, 1);
       const wrong = await recover(id, { nickname: 'memo', pin: '9999' });
       expect(wrong.status).toBe(403);
-      expect(await pinFailCount(id, 'memo')).toBe(100);
+      expect(await pinFailCount(id, 'memo')).toBe(60);
 
       clearMemory(); // 재시작 흉내
       verifySpy.mockClear();
@@ -215,7 +227,31 @@ describe('security hardening e2e', () => {
       );
       expect(right.status).toBe(429);
       expect(verifySpy).not.toHaveBeenCalled();
-      expect(await pinFailCount(id, 'memo')).toBe(100);
+      expect(await pinFailCount(id, 'memo')).toBe(60);
+    });
+
+    it('창(30일)이 지나면 잠금이 풀리고 카운트가 새로 시작된다', async () => {
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      await setNick(id, 60, 31);
+      const right = await recover(id, { nickname: 'memo', pin: '1234' });
+      expect(right.status).toBe(201);
+      // 새 창: 1 로 리셋 → 성공 환불 → 0
+      expect(await pinFailCount(id, 'memo')).toBe(0);
+      await setNick(id, 60, 31);
+      const wrong = await recover(
+        id,
+        { nickname: 'memo', pin: '9999' },
+        '198.51.100.8',
+      );
+      expect(wrong.status).toBe(403);
+      expect(await pinFailCount(id, 'memo')).toBe(1);
+      const since = await pool().query<{ fresh: boolean }>(
+        `SELECT pin_fail_since > now() - interval '1 minute' AS fresh
+           FROM participants WHERE room_id=$1`,
+        [id],
+      );
+      expect(since.rows[0].fresh).toBe(true);
     });
 
     it('존재하지 않는 닉네임은 평범한 403 (잠김 신호를 주지 않는다)', async () => {
@@ -225,36 +261,27 @@ describe('security hardening e2e', () => {
       expect(r.status).toBe(403);
     });
 
-    it('성공하면 그 참여자의 실패 횟수가 0 으로 돌아간다', async () => {
+    it('성공하면 이번 예약 1회만 환불 — 공격자가 쌓은 실패 기록은 남는다', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await pool().query(
-        'UPDATE participants SET pin_fail_count = 50 WHERE room_id=$1',
-        [id],
-      );
+      await setNick(id, 50, 1);
       const ok = await recover(id, { nickname: 'memo', pin: '1234' });
       expect(ok.status).toBe(201);
-      expect(await pinFailCount(id, 'memo')).toBe(0);
+      expect(await pinFailCount(id, 'memo')).toBe(50); // +1 예약, -1 환불
     });
 
-    it('PIN 만 넣는 경로: 방 200회 상한 — 성공은 환불, 상한 뒤엔 429 + 닉네임 경로는 열려 있음', async () => {
+    it('PIN 만 넣는 경로: 방 120회 상한 — 성공은 환불, 상한 뒤엔 429 + 닉네임 경로는 열려 있음', async () => {
       const id = await newRoom();
       await join(id, 'memo', '1234');
-      await pool().query(
-        'UPDATE rooms SET pin_only_fail_count = 10 WHERE id=$1',
-        [id],
-      );
+      await setRoom(id, 10, 1);
       const ok = await recover(id, { pin: '1234' });
       expect(ok.status).toBe(201);
       expect(await roomOnlyCount(id)).toBe(10); // +1 예약, -1 환불
 
-      await pool().query(
-        'UPDATE rooms SET pin_only_fail_count = 199 WHERE id=$1',
-        [id],
-      );
+      await setRoom(id, 119, 1);
       const wrong = await recover(id, { pin: '9999' });
       expect(wrong.status).toBe(403);
-      expect(await roomOnlyCount(id)).toBe(200);
+      expect(await roomOnlyCount(id)).toBe(120);
 
       clearMemory();
       verifySpy.mockClear();
@@ -268,6 +295,30 @@ describe('security hardening e2e', () => {
         '198.51.100.77',
       );
       expect(withNick.status).toBe(201);
+
+      // 창이 지나면 PIN 만 넣는 경로도 다시 열린다
+      await setRoom(id, 120, 31);
+      clearMemory();
+      const reopened = await recover(id, { pin: '1234' }, '198.51.100.78');
+      expect(reopened.status).toBe(201);
+      expect(await roomOnlyCount(id)).toBe(0); // 1 로 리셋 후 환불
+    });
+
+    it('4번 틀린 멤버가 자기 PIN 으로 성공해도 IP 잠금 카운트는 안 지워진다', async () => {
+      const id = await newRoom();
+      await join(id, 'memo', '1234');
+      const ip = '203.0.113.40';
+      for (let i = 0; i < 4; i++) {
+        const r = await recover(id, { nickname: 'memo', pin: '900' + i }, ip);
+        expect(r.status).toBe(403);
+      }
+      const ok = await recover(id, { nickname: 'memo', pin: '1234' }, ip);
+      expect(ok.status).toBe(201);
+      // 성공이 4회 기록을 지웠다면 여기서 4번을 더 틀릴 수 있다. 실제로는 1번째 오답이 5번째 → 잠금.
+      const fifth = await recover(id, { nickname: 'memo', pin: '9009' }, ip);
+      expect(fifth.status).toBe(403);
+      const locked = await recover(id, { nickname: 'memo', pin: '1234' }, ip);
+      expect(locked.status).toBe(429);
     });
   });
 
@@ -362,16 +413,22 @@ describe('security hardening e2e', () => {
   // ---------- 3. 보이지 않는 글자 ----------
   describe('보이지 않는 글자', () => {
     it.each([
-      ['ZWSP', 'a​b'],
-      ['ZWNJ', 'a‌b'],
-      ['WORD JOINER', 'ab⁠'],
+      ['ZWSP', 'a\u200Bb'],
+      ['ZWNJ', 'a\u200Cb'],
+      ['WORD JOINER', 'ab\u2060'],
       ['BOM', 'a\uFEFFb'],
-      ['소프트 하이픈', 'a­b'],
-      ['한글 채움 U+3164', 'ㅤ'],
-      ['한글 초성 채움 U+115F', 'abᅟ'],
-      ['한글 중성 채움 U+1160', 'abᅠ'],
-      ['반각 한글 채움 U+FFA0', 'ﾠ'],
-      ['홀로 박힌 ZWJ', '지‍수'],
+      ['소프트 하이픈', 'a\u00ADb'],
+      ['한글 채움 U+3164', '\u3164'],
+      ['한글 초성 채움 U+115F', 'ab\u115F'],
+      ['한글 중성 채움 U+1160', 'ab\u1160'],
+      ['반각 한글 채움 U+FFA0', '\uFFA0'],
+      ['홀로 박힌 ZWJ', '지\u200D수'],
+      ['점자 빈칸 U+2800', '\u2800'],
+      ['줄 구분 U+2028', 'a\u2028b'],
+      ['문단 구분 U+2029', 'a\u2029b'],
+      ['결합 문자 접합기 U+034F', 'a\u034Fb'],
+      ['몽골어 구분자 U+180E', 'a\u180Eb'],
+      ['숨은 태그 문자', '지수\u{E0061}\u{E0062}'],
     ])('닉네임에 %s 가 있으면 400', async (_n, nickname) => {
       const id = await newRoom();
       const r = await join(id, nickname);
@@ -381,14 +438,23 @@ describe('security hardening e2e', () => {
     it('한글·이모지(ZWJ 결합 포함)는 그대로 입장', async () => {
       const id = await newRoom();
       expect((await join(id, '지수')).status).toBe(201);
-      expect((await join(id, '👨‍👩‍👧')).status).toBe(201);
+      expect((await join(id, '👨\u200D👩\u200D👧')).status).toBe(201);
       expect((await join(id, '😀 민수')).status).toBe(201);
+      // 잉글랜드 깃발(🏴 + gbeng 태그 + 취소 태그)
+      expect(
+        (
+          await join(
+            id,
+            '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+          )
+        ).status,
+      ).toBe(201);
     });
 
     it('방 제목에도 같은 규칙', async () => {
       const r = await request(server())
         .post('/rooms')
-        .send({ title: '모임ㅤ', dates: ['2026-05-15'] });
+        .send({ title: '모임\u3164', dates: ['2026-05-15'] });
       expect(r.status).toBe(400);
     });
   });

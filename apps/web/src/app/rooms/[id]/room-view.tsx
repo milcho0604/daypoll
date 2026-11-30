@@ -6,9 +6,9 @@ import type {
   RegionCode,
   RoomDetail,
 } from '@whenever/shared';
-import { MAX_PARTICIPANTS_PER_ROOM } from '@whenever/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBaseUrl, ApiError } from '@/lib/api';
+import { koServerMsgs } from '@/lib/server-messages';
 import {
   addPlace,
   confirmDate,
@@ -2005,23 +2005,12 @@ function serverText(err: ApiError): string {
   return '';
 }
 
-// 서버가 주는 영어 권한 문구 → 사용자가 뭘 하면 되는지 말해주는 한국어.
-// (403 은 앞 네 가지 — participants/rooms 서비스의 ForbiddenException, 'room is full' 은 입장 409)
-const SERVER_MSG_KO: Record<string, string> = {
-  'not the creator': '방장만 할 수 있어요. 방을 만든 폰에서 해주세요.',
-  'creator token required': '방장만 할 수 있어요. 방을 만든 폰에서 해주세요.',
-  'not a participant': '참여 정보를 못 찾았어요. 새로고침 뒤 다시 들어와주세요.',
-  'client token required': '참여 정보를 못 찾았어요. 새로고침 뒤 다시 들어와주세요.',
-  'room is full': `이 방은 꽉 찼어요 (최대 ${MAX_PARTICIPANTS_PER_ROOM}명)`,
-};
-
+// 서버 영어 message → 한국어 변환은 lib/server-messages.ts (권한·인원 상한·입력 검증 문구).
 function extractMsg(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 423) return '투표가 마감되었습니다.';
     if (typeof err.payload === 'object' && err.payload && 'message' in err.payload) {
-      const m = (err.payload as { message: unknown }).message;
-      const text = Array.isArray(m) ? m.join(', ') : String(m);
-      return SERVER_MSG_KO[text] ?? text;
+      return koServerMsgs((err.payload as { message: unknown }).message);
     }
     return `API ${err.status}`;
   }

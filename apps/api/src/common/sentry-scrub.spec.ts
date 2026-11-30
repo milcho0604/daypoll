@@ -42,6 +42,32 @@ describe('scrubSentryEvent', () => {
     expect(out.breadcrumbs?.[0].data?.status).toBe(200);
   });
 
+  it('예외 메시지·breadcrumb 의 배열/중첩 데이터 속 방 id 도 가린다', () => {
+    const event = {
+      type: undefined,
+      message: 'fail /rooms/SECRETroom12/x',
+      exception: {
+        values: [{ type: 'Error', value: 'GET /rooms/SECRETroom12 failed' }],
+      },
+      breadcrumbs: [
+        {
+          data: {
+            urls: ['/rooms/SECRETroom12/a', '/health'],
+            nested: { to: 'https://x/rooms/SECRETroom12?y=1' },
+            status: 500,
+          },
+        },
+      ],
+    } as unknown as ErrorEvent;
+    const out = scrubSentryEvent(event);
+    expect(JSON.stringify(out)).not.toContain('SECRETroom12');
+    expect(out.breadcrumbs?.[0].data).toEqual({
+      urls: ['/rooms/:id/a', '/health'],
+      nested: { to: 'https://x/rooms/:id?y=1' },
+      status: 500,
+    });
+  });
+
   it('request 가 없는 이벤트도 그대로 통과', () => {
     const event = { type: undefined } as unknown as ErrorEvent;
     expect(scrubSentryEvent(event)).toBe(event);
