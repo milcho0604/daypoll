@@ -149,3 +149,22 @@ export function nextDeadlineTickDelay(
   // 마감 자체(잠금 전환)보다 늦게 깨지 않는다.
   return Math.min(toBoundary, ms);
 }
+
+// 공개 결과(voters·declined)에서 내 선택을 역산한다 — 같은 사람이 연 다른 탭·기기의
+// 투표·불참을 /me 요청 없이 이 탭에 반영하는 데 쓴다. 불참하면 서버가 날짜표를 비우므로
+// 날짜·불참은 공개 결과만으로 정확히 복원된다(장소 👍 는 불참 중에도 보존돼 /me 가 필요).
+export function mySelectionFromResults(
+  r: Pick<RoomResults, 'results' | 'declined'>,
+  myParticipantId: number,
+): { dateIds: Set<number>; declined: boolean } {
+  const dateIds = new Set<number>();
+  for (const d of r.results) {
+    if ((d.voters ?? []).some((v) => v.id === myParticipantId)) {
+      dateIds.add(d.dateId);
+    }
+  }
+  return {
+    dateIds,
+    declined: (r.declined ?? []).some((v) => v.id === myParticipantId),
+  };
+}

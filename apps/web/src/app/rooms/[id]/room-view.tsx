@@ -16,7 +16,6 @@ import {
   deletePlace,
   getMe,
   getResults,
-  getRoom,
   type RoomResults,
   joinRoom,
   kickParticipant,
@@ -35,8 +34,8 @@ import {
   mergeResultsIntoRoom,
   newSeqState,
   nextDeadlineTickDelay,
+  mySelectionFromResults,
   recordAck,
-  resetSeqState,
   sameNumberSet,
   SNAPSHOT_FALLBACK_MS,
 } from '@/lib/results-sync';
@@ -159,6 +158,10 @@ export default function RoomView({
   const placeChainRef = useRef(new Map<number, Promise<unknown>>());
   // 토글 직후 저장 확정 전까지 폴링이 낙관적 표시를 덮어쓰지 않게 막는 플래그
   const dirtyRef = useRef(false);
+  // 저장이 실패해 서버에 없는 내 선택이 화면에 남아 있는 상태 — 이때는 서버 값으로 내
+  // 선택을 맞추지 않는다(다른 사람 표·순위는 그대로 받는다). 다시 저장이 성공하면 풀린다.
+  const unsavedRef = useRef(false);
+  const meIdRef = useRef<number | null>(null);
   // dirty 중에 도착해 날짜 부분을 못 반영한 결과가 있는지 — 저장이 끝나면 한 번 맞춘다.
   const skippedDatesRef = useRef(false);
   // 서버 순번(seq) 기반 신선도 — 시계는 비교하지 않는다.
@@ -237,6 +240,10 @@ export default function RoomView({
     roomRef.current = room;
   }, [room]);
 
+  useEffect(() => {
+    meIdRef.current = me?.participantId ?? null;
+  }, [me]);
+
   // 내 표 정보 로드
   useEffect(() => {
     if (!clientToken) return;
@@ -293,7 +300,31 @@ export default function RoomView({
         keepRoomState: verdict.staleRoom,
       }),
     );
+    // 같은 사람이 연 다른 탭·기기의 투표·불참도 이 탭의 선택에 반영한다 — 안 그러면
+    // 이 탭의 다음 토글이 낡은 전체 선택을 저장해 그쪽 변경을 덮는다. 공개 결과의
+    // voters/declined 로 내 몫을 역산하므로 /me 요청이 따로 필요 없다.
+    // 내가 저장 중이거나(dirty)·실패해 미저장이거나·결과가 낡았으면 건드리지 않는다.
+    const myId = meIdRef.current;
+    if (!keepDates && !unsavedRef.current && myId != null) {
+      const mine = mySelectionFromResults(r, myId);
+      setSelected((prev) =>
+        sameNumberSet(prev, mine.dateIds) ? prev : mine.dateIds,
+      );
+      setDeclined((prev) => (prev === mine.declined ? prev : mine.declined));
+    }
     return keepPlaces;
+  }, []);
+
+  // 쫓겨났거나 참여 정보가 서버에서 사라진 경우 — 입장 전 화면으로 돌린다
+  // (처음 /me 가 null 일 때와 같은 처리).
+  const clearMe = useCallback(() => {
+    clientTokenRef.current = undefined;
+    setMe(null);
+    setClientToken(undefined);
+    setSelected(new Set());
+    setDeclined(false);
+    setMyPlaceIds(new Set());
+    setSaveState('idle');
   }, []);
 
   const applyMyPlaceIds = useCallback((ids: number[] | undefined) => {
@@ -308,6 +339,14 @@ export default function RoomView({
     recordAck(seqRef.current, 'places', res);
   const ackRoom = (res: { seq?: number; bootId?: string }) =>
     recordAck(seqRef.current, 'room', res);
+
+  // 방장 조작(마감·확정·강퇴) 직후 서버 기준으로 방 상태를 다시 맞춘다. getRoom 으로
+  // 방 전체를 갈아끼우면 순번 판단을 건너뛰어 낡은 값이 섞일 수 있어, 결과 조회를
+  // 다른 경로와 같은 applyResults 로 반영한다(후보 날짜·제목은 이 조작으로 안 바뀐다).
+  const syncRoomState = async () => {
+    const r = await getResults(roomId);
+    applyResults(r, placeGenRef.current);
+  };
 
   // 결과/마감 동기화 — 폴링 fallback·복귀·내 변경 직후가 쓴다 (소켓 push 는 아래 onResults).
   const tick = useCallback(async () => {
@@ -327,13 +366,14 @@ export default function RoomView({
       if (seq < appliedSeqRef.current) return; // 더 새 응답이 이미 반영됨
       appliedSeqRef.current = seq;
       const keepPlaces = applyResults(r, gen);
-      if (!keepPlaces && m && meSeq === meSeqRef.current) {
-        applyMyPlaceIds(m.placeIds);
+      if (meSeq === meSeqRef.current && token === clientTokenRef.current) {
+        if (m === null) clearMe();
+        else if (m && !keepPlaces) applyMyPlaceIds(m.placeIds);
       }
     } catch {
       /* silent */
     }
-  }, [roomId, applyResults, applyMyPlaceIds]);
+  }, [roomId, applyResults, applyMyPlaceIds, clearMe]);
 
   // 내 정보(/me)만 다시 — 소켓 push 가 "내 것도 바뀔 수 있음" 이라고 알린 때만 쓴다.
   const refreshMine = useCallback(async () => {
@@ -343,13 +383,17 @@ export default function RoomView({
     const meSeq = ++meSeqRef.current;
     try {
       const m = await getMe(roomId, token);
-      if (!m || meSeq !== meSeqRef.current) return;
+      if (meSeq !== meSeqRef.current || token !== clientTokenRef.current) return;
+      if (!m) {
+        clearMe(); // 방장이 내보냄 등 — 입장 전 화면으로
+        return;
+      }
       if (placeInflightRef.current > 0 || gen !== placeGenRef.current) return;
       applyMyPlaceIds(m.placeIds);
     } catch {
       /* silent — 다음 폴링이 맞춘다 */
     }
-  }, [roomId, applyMyPlaceIds]);
+  }, [roomId, applyMyPlaceIds, clearMe]);
 
   // 첫 화면이 데이터 캐시(최대 30초 묵음)일 수 있다. 소켓이 방에 들어오면 서버가
   // 현재 결과를 이 탭에만 한 번 보내 주므로 그걸로 맞춘다(조회 왕복 없음, SSR 과
@@ -383,9 +427,8 @@ export default function RoomView({
         if (cancelled) return;
         const socket = getSocket();
         const onConnect = () => {
-          // 재연결 — 서버가 그새 재시작했을 수도 있으니 순번 상태를 비우고, 곧 오는
-          // join 스냅샷을 그대로 받아들인다.
-          resetSeqState(seqRef.current);
+          // 재연결 — 서버가 재시작했으면 bootId 가 달라 순번 상태가 알아서 비워진다.
+          // 같은 서버면 ack 를 지우지 않는다(안 그러면 늦게 도착한 옛 조회가 내 표를 되돌린다).
           liveRef.current = true;
           setLive(true);
           joinRoomChannel(roomId);
@@ -676,11 +719,17 @@ export default function RoomView({
       // '저장됨'을 표시하거나 서버 스냅샷으로 낙관적 표시를 덮지 않는다.
       if (seq !== saveSeqRef.current) return;
       dirtyRef.current = false;
+      unsavedRef.current = false;
       setSaveState('saved');
     } catch (err) {
       if (seq !== saveSeqRef.current) return; // 이미 새 저장이 예약됨
       setSaveState('error');
       setError(extractMsg(err));
+      // 내 선택은 화면에 남기되(다시 시도 버튼) 미저장으로 표시하고, 다른 사람 표·순위는
+      // 다시 받는다. dirty 를 계속 잡고 있으면 push·폴링이 날짜 부분을 영영 건너뛴다.
+      unsavedRef.current = true;
+      dirtyRef.current = false;
+      void tick();
       return;
     }
     // 저장은 이미 끝났다. 순위는 서버가 방금 변경을 소켓으로 보내 주니(내 탭 포함)
@@ -795,6 +844,7 @@ export default function RoomView({
           );
           if (seq === saveSeqRef.current) {
             dirtyRef.current = false;
+            unsavedRef.current = false;
             setSaveState('saved');
           }
         } catch (err) {
@@ -802,6 +852,8 @@ export default function RoomView({
           if (seq === saveSeqRef.current) {
             setSaveState('error');
             setError(extractMsg(err));
+            unsavedRef.current = true; // 서버 값으로 내 선택을 덮지 않게
+            dirtyRef.current = false; // 다른 사람 표·순위는 계속 받는다
           }
         }
       }
@@ -852,8 +904,7 @@ export default function RoomView({
     try {
       await kickParticipant(roomId, creatorToken, kickTarget.id);
       setKickTarget(null);
-      const fresh = await getRoom(roomId);
-      setRoom(fresh);
+      await syncRoomState();
     } catch (err) {
       setModalError(extractMsg(err));
     } finally {
@@ -951,10 +1002,10 @@ export default function RoomView({
       const r = await updateDeadline(roomId, creatorToken, { deadline: value });
       ackRoom(r);
       setRoom((prev) => ({ ...prev, deadline: r.deadline }));
+      setNow(Date.now());
       setShowDeadlineModal(false);
       // 마감일 바뀐 직후 결과/방 정보 동기화
-      const fresh = await getRoom(roomId);
-      setRoom(fresh);
+      await syncRoomState();
     } catch (err) {
       setModalError(extractMsg(err));
     } finally {
@@ -970,8 +1021,7 @@ export default function RoomView({
     try {
       ackRoom(await confirmDate(roomId, creatorToken, confirmTarget.dateId));
       setConfirmTarget(null);
-      const fresh = await getRoom(roomId);
-      setRoom(fresh);
+      await syncRoomState();
       setNow(Date.now());
     } catch (err) {
       setModalError(extractMsg(err));
@@ -988,8 +1038,7 @@ export default function RoomView({
     try {
       ackRoom(await unconfirmDate(roomId, creatorToken));
       setShowUnconfirm(false);
-      const fresh = await getRoom(roomId);
-      setRoom(fresh);
+      await syncRoomState();
       setNow(Date.now());
     } catch (err) {
       setModalError(extractMsg(err));

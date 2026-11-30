@@ -7,6 +7,7 @@ import {
   recordAck,
   resetSeqState,
   mergeResultsIntoRoom,
+  mySelectionFromResults,
   nextDeadlineTickDelay,
   sameNumberSet,
 } from './results-sync';
@@ -292,5 +293,43 @@ describe('nextDeadlineTickDelay', () => {
       if (now < deadline) expect(shown(now)).not.toBe(before); // 깨울 때마다 라벨이 실제로 바뀐다
     }
     expect(now).toBe(deadline);
+  });
+});
+
+describe('mySelectionFromResults — 다른 탭의 내 변경을 결과로 복원', () => {
+  const r = resultsOf(
+    room({
+      results: [
+        { dateId: 1, date: '2026-12-01', votes: 2, voters: [{ id: 7, nickname: '나' }, { id: 8, nickname: '친구' }] },
+        { dateId: 2, date: '2026-12-02', votes: 1, voters: [{ id: 8, nickname: '친구' }] },
+        { dateId: 3, date: '2026-12-03', votes: 1, voters: [{ id: 7, nickname: '나' }] },
+      ],
+      declined: [{ id: 9, nickname: '불참러' }],
+    }),
+  );
+
+  it('내가 가능한 날짜만 모은다', () => {
+    const m = mySelectionFromResults(r, 7);
+    expect([...m.dateIds].sort()).toEqual([1, 3]);
+    expect(m.declined).toBe(false);
+  });
+
+  it('불참 목록에 있으면 declined, 날짜는 비어 있다', () => {
+    const m = mySelectionFromResults(r, 9);
+    expect(m.dateIds.size).toBe(0);
+    expect(m.declined).toBe(true);
+  });
+
+  it('A 탭이 날짜를 하나 더 골랐다 → B 탭 선택이 따라온다 (낡은 전체 선택 덮어쓰기 방지)', () => {
+    const before = mySelectionFromResults(r, 7).dateIds;
+    const after = resultsOf(room({
+      results: r.results.map((d) =>
+        d.dateId === 2 ? { ...d, votes: 2, voters: [...d.voters, { id: 7, nickname: '나' }] } : d,
+      ),
+      declined: [],
+    }));
+    const next = mySelectionFromResults(after, 7).dateIds;
+    expect(sameNumberSet(before, next)).toBe(false);
+    expect([...next].sort()).toEqual([1, 2, 3]);
   });
 });
