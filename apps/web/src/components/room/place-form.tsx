@@ -3,18 +3,16 @@
 import { PLACE_MEMO_MAX, PLACE_NAME_MAX } from '@whenever/shared';
 import { useEffect, useRef, useState } from 'react';
 import {
+  clipName,
   hasPlaceLink,
-  hasShareMarker,
   mapSearchLinks,
+  nameFromMarkerPaste,
   parsePlaceShare,
   providerOf,
   safeHref,
 } from '@/lib/place-share';
 
 export type PlaceInput = { name: string; url: string; memo: string };
-
-// 나눠야 하는 글 — 링크(스킴 없는 naver.me/… 포함)가 있거나, 링크 없이 앱 표지만 있는 공유 글.
-const needsSplit = (t: string) => hasPlaceLink(t) || hasShareMarker(t);
 
 // 장소 후보 입력 — 방 화면의 추가·수정, 방 만들기의 "미리 넣기" 가 같이 쓴다.
 //
@@ -66,13 +64,7 @@ export default function PlaceForm({
   // 링크가 섞인 글 → 링크는 칩으로, 나머지는 이름으로.
   function absorb(text: string, prevName: string): boolean {
     const parsed = parsePlaceShare(text);
-    if (parsed.urls.length === 0) {
-      // 링크 없는 공유 글("[지도] 가게" 등) — 이름만 뽑는다. 링크 칸은 건드리지 않는다.
-      if (!parsed.name) return false;
-      setName(parsed.name.slice(0, PLACE_NAME_MAX));
-      setNote('공유 글에서 이름만 뽑았어요. 맞는지 봐주세요');
-      return true;
-    }
+    if (parsed.urls.length === 0) return false;
     if (parsed.url) {
       setUrl(parsed.url);
       setUrlChoices([]);
@@ -80,7 +72,7 @@ export default function PlaceForm({
       setUrlChoices(parsed.urls.slice(0, 4));
     }
     // 붙인 글에서 이름을 못 찾았으면 이미 적어둔 이름 유지.
-    const nextName = (parsed.name ?? prevName).slice(0, PLACE_NAME_MAX);
+    const nextName = clipName(parsed.name ?? prevName, PLACE_NAME_MAX);
     setName(nextName);
     setNote(
       parsed.url
@@ -96,7 +88,17 @@ export default function PlaceForm({
   // 줄바꿈을 공백으로 뭉개기 전에.
   function onPaste(e: React.ClipboardEvent<HTMLInputElement>) {
     const text = e.clipboardData.getData('text/plain');
-    if (!needsSplit(text)) return;
+    if (!hasPlaceLink(text)) {
+      // 링크 없이 앱 표지만 있는 공유 글("[지도] 가게") — 칸의 기존 글과 합치지 않고 붙인 글만으로
+      // 이름을 뽑는다. 뽑을 게 없거나 지금 이름과 같으면 기본 붙여넣기를 그대로 둔다.
+      const picked = nameFromMarkerPaste(text, name);
+      if (picked) {
+        e.preventDefault();
+        setName(clipName(picked, PLACE_NAME_MAX));
+        setNote('공유 글에서 이름만 뽑았어요. 맞는지 봐주세요');
+      }
+      return;
+    }
     const el = e.currentTarget;
     // 커서 앞뒤에 이미 적힌 글도 같이 (예: "을지로 노가리 " 적고 링크 붙이기)
     const start = el.selectionStart ?? el.value.length;
@@ -109,9 +111,15 @@ export default function PlaceForm({
   // 모바일 키보드의 붙여넣기·자동완성은 paste 이벤트 없이 값만 바뀌기도 한다 —
   // 값에 링크가 생기면 그때도 나눈다.
   function onNameChange(v: string) {
-    if (needsSplit(v) && absorb(v, '')) return;
+    if (hasPlaceLink(v) && absorb(v, '')) return;
+    const picked = nameFromMarkerPaste(v, name);
+    if (picked) {
+      setName(clipName(picked, PLACE_NAME_MAX));
+      setNote('공유 글에서 이름만 뽑았어요. 맞는지 봐주세요');
+      return;
+    }
     // maxLength 를 안 건 건 링크째 붙여도 잘리지 않게 하려고 — 이름은 여기서 40자로.
-    setName(v.slice(0, PLACE_NAME_MAX));
+    setName(clipName(v, PLACE_NAME_MAX));
     if (note) setNote(null);
   }
 

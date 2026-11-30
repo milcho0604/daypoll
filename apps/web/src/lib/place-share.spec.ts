@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clipName,
   hasPlaceLink,
   hasShareMarker,
   mapSearchLinks,
+  nameFromMarkerPaste,
   parsePlaceShare,
   providerOf,
   safeHref,
@@ -453,6 +455,213 @@ describe('parsePlaceShare — 링크 처리', () => {
   it('링크 없는 일반 글은 hasPlaceLink 가 false', () => {
     expect(hasPlaceLink('그냥 삼겹살')).toBe(false);
     expect(hasPlaceLink('우슬 https://kko.to/x')).toBe(true);
+  });
+});
+
+// ── 리뷰 반영 회귀 방지 ─────────────────────────────────────────────────────
+// 아래 입력은 모두 [추정] — 실제 가게 이름은 아니지만, 이름 끝 낱말이 시·군·구·번지·안내 문구처럼
+// 보이는 경우를 만든 것. 앱 공유 문구 앞뒤는 위 [확인] fixture 와 같은 모양으로 맞췄다.
+describe('parsePlaceShare — 이름 끝 낱말이 시·군·구처럼 보이는 경우', () => {
+  it.each([
+    '미도리스시',
+    '알파문구',
+    '한샘가구',
+    '스크린야구',
+    '은행골 스시',
+    '옛날 친구',
+    '다이소 홍대입구',
+    '홍대 9번 출구',
+    '동네 낚시',
+    '사랑방 식구',
+    '황금 당구',
+    '부산항 항구',
+    '용감한 장군',
+  ])('"%s" — 한 줄로 뭉개진 입력에서도 이름 그대로', (n) => {
+    const r = parsePlaceShare(
+      `[카카오맵] ${n} 서울 중구 을지로 100 (을지로2가) https://kko.to/a`,
+    );
+    expect(r.name).toBe(n);
+    expect(r.url).toBe('https://kko.to/a');
+    expect(
+      parsePlaceShare(`[카카오맵] ${n}\n서울 중구 을지로 100 (을지로2가)\nhttps://kko.to/a`).name,
+    ).toBe(n);
+  });
+
+  it.each([
+    '제주 낚시',
+    '부산 스시',
+    '서울 당구',
+    '서울 장군 족발',
+    '부산 항구 포차',
+    '광주 식구',
+    '대전 친구네',
+    '인천 문구 카페',
+  ])('시·도로 시작하는 이름 "%s" 는 주소가 아니다', (n) => {
+    expect(parsePlaceShare(n).name).toBe(n);
+    expect(parsePlaceShare(`[네이버지도]\n${n}\n서울 마포구 연희로1길 43\nhttps://naver.me/x`).name).toBe(n);
+    expect(parsePlaceShare(`[네이버지도] ${n} 서울 마포구 연희로1길 43 https://naver.me/x`).name).toBe(n);
+  });
+
+  it('진짜 시·군·구는 그대로 주소 — 예외 낱말로 끝나는 구 이름도', () => {
+    for (const addr of [
+      '서울 서대문구 연세로4길 12 1층',
+      '서울 동대문구 왕산로 214',
+      '경기 성남시 분당구 판교역로 235',
+      '경기 의정부시 민락동 12',
+      '경북 청도군 각북면 오리 123',
+      '서울 중구 을지로 100',
+    ]) {
+      expect(parsePlaceShare(`[네이버지도]\n${addr}\nhttps://naver.me/x`).name).toBeNull();
+      expect(parsePlaceShare(`[네이버지도] 우슬 ${addr} https://naver.me/x`).name).toBe('우슬');
+    }
+  });
+
+  it('세종 읍·면 주소가 한 줄 입력에서 이름에 붙지 않는다', () => {
+    expect(
+      parsePlaceShare('[카카오맵] 카페 온 세종 조치원읍 새내로 123 https://kko.to/AbC').name,
+    ).toBe('카페 온');
+    expect(parsePlaceShare('[카카오맵]\n세종 조치원읍 새내로 123\nhttps://kko.to/AbC').name).toBeNull();
+  });
+});
+
+describe('parsePlaceShare — 이름 줄을 소음으로 잘못 버리지 않는다', () => {
+  it.each([
+    '2층 카페',
+    '3층집',
+    '2층 201호 식당',
+    '공유 한식당',
+    '공유한옥',
+    '(구) 종로집 (본점)',
+    '길찾기 쉬운 집',
+    '설치미술 카페',
+    '다운로드 커피',
+    '카페 (성수동)',
+    '카페 (성수동2가)',
+  ])('"%s" 는 그대로 이름', (n) => {
+    expect(parsePlaceShare(n).name).toBe(n);
+    expect(parsePlaceShare(`[카카오맵] ${n}\n서울 성동구 성수이로 78\nhttps://kko.to/x`).name).toBe(n);
+    expect(
+      parsePlaceShare(`[카카오맵] ${n} 서울 성동구 성수이로 78 1층 https://kko.to/x`).name,
+    ).toBe(n);
+  });
+
+  it('줄 전체가 층·호·괄호 한 쌍이면 여전히 상세 주소로 거른다', () => {
+    for (const l of ['1층', '2층 201호', '지하 1층', 'B1층', '101호', '(성수동2가)', '(문정동)', '(04790)', '1층 (성수동2가)']) {
+      expect(parsePlaceShare(`[카카오맵]\n${l}\nhttps://kko.to/x`).name).toBeNull();
+    }
+  });
+
+  it('안내 줄은 여전히 거른다 (줄 끝·조사가 있는 경우)', () => {
+    for (const l of ['앱 다운로드', '카카오맵 설치하기', '길찾기', '자세히 보기!', '공유했어요', '카카오맵으로 공유합니다']) {
+      expect(parsePlaceShare(`${l}\n우슬\nhttps://kko.to/x`).name).toBe('우슬');
+    }
+  });
+});
+
+describe('parsePlaceShare — 숫자로 끝나는 이름을 번지로 오판하지 않는다', () => {
+  // 옛 코드에서도 정상이던 입력은 회귀 방지.
+  it.each(['본가 2', '카페 제로 9', '세븐일레븐 종로 3', '진미 명가 1', '홍대 1', '한우마을 5'])(
+    '"%s" 는 그대로 이름',
+    (n) => {
+      expect(parsePlaceShare(n).name).toBe(n);
+      expect(parsePlaceShare(`[카카오맵] ${n}\n서울 성동구 성수이로 78\nhttps://kko.to/x`).name).toBe(n);
+      expect(
+        parsePlaceShare(`[카카오맵] ${n} 서울 성동구 성수이로 78 https://kko.to/x`).name,
+      ).toBe(n);
+    },
+  );
+
+  it('시·도·구 없는 맨 주소는 줄이면 여전히 주소', () => {
+    for (const addr of ['연남동 239-20', '을지로 127', '가로수길 5', '을지로3가 12-3', '신수동 81-17', '을지로13길 19']) {
+      expect(parsePlaceShare(`[카카오맵]\n${addr}\nhttps://kko.to/x`).name).toBeNull();
+    }
+  });
+
+  it('이름 뒤에 번지가 바로 붙는 한 줄도 (두 자리 이상·하이픈·층이 이어지면) 자른다', () => {
+    expect(parsePlaceShare('곱창집 을지로 127 https://kko.to/x').name).toBe('곱창집');
+    expect(parsePlaceShare('곱창집 연남동 239-20 https://kko.to/x').name).toBe('곱창집');
+    expect(parsePlaceShare('곱창집 가로수길 5 1층 https://kko.to/x').name).toBe('곱창집');
+  });
+});
+
+describe('parsePlaceShare — 사이트 이름 꼬리·표지', () => {
+  it.each([
+    ['우슬 | 카카오맵', '우슬'],
+    ['우슬 : 네이버', '우슬'],
+    ['우슬 - Google 지도', '우슬'],
+    ['우슬 · 네이버 지도', '우슬'],
+    ['우슬 — 네이버 플레이스', '우슬'],
+    ['우슬 - Google Maps', '우슬'],
+    ['우슬 | 카카오 맵', '우슬'],
+  ])('"%s" → %s', (t, want) => {
+    expect(parsePlaceShare(`${t} https://kko.to/x`).name).toBe(want);
+    expect(parsePlaceShare(`${t}\nhttps://kko.to/x`).name).toBe(want);
+  });
+
+  it('구분 기호 없는 이름 끝 "네이버" 는 이름의 일부', () => {
+    expect(parsePlaceShare('카페 네이버 https://kko.to/x').name).toBe('카페 네이버');
+  });
+
+  it('[네이버 플레이스] 표지', () => {
+    expect(parsePlaceShare('[네이버 플레이스]\n우슬\nhttps://naver.me/x').name).toBe('우슬');
+    expect(hasShareMarker('[네이버 플레이스] 우슬')).toBe(true);
+  });
+});
+
+describe('nameFromMarkerPaste — 링크 없는 [지도] 붙여넣기', () => {
+  it('붙인 글만으로 이름을 뽑는다 (칸에 이미 글이 있어도)', () => {
+    expect(nameFromMarkerPaste('[지도] 노가리집', '기존 글')).toBe('노가리집');
+    expect(nameFromMarkerPaste('[카카오맵] 노가리집\n서울 중구 을지로 100', '')).toBe('노가리집');
+  });
+  it('뽑을 게 없거나 지금 이름과 같으면 null — 기본 붙여넣기를 살린다', () => {
+    expect(nameFromMarkerPaste('[지도] 노가리집', '노가리집')).toBeNull();
+    expect(nameFromMarkerPaste('[지도] 노가리집', ' 노가리집 ')).toBeNull();
+    expect(nameFromMarkerPaste('[지도]', '')).toBeNull();
+    expect(nameFromMarkerPaste('그냥 글', '')).toBeNull(); // 표지 없음
+    expect(nameFromMarkerPaste('[지도] 노가리집 https://kko.to/x', '')).toBeNull(); // 링크 있으면 absorb 몫
+  });
+});
+
+describe('parsePlaceShare — 링크 경계·성능·이름 길이', () => {
+  it('단축 링크 뒤에 붙은 한글 조사는 링크가 아니다', () => {
+    const r = parsePlaceShare('https://naver.me/abc에서 확인');
+    expect(r.url).toBe('https://naver.me/abc');
+    expect(parsePlaceShare('우슬 https://kko.to/AbC_1-2를 보세요').url).toBe('https://kko.to/AbC_1-2');
+    expect(parsePlaceShare('naver.me/abc입니다').url).toBe('https://naver.me/abc');
+    expect(parsePlaceShare('https://kko.to/AbC우슬').name).toBe('우슬');
+  });
+
+  it('단축 링크라도 쿼리·끝 슬래시는 링크 그대로, 다른 호스트 경로는 건드리지 않는다', () => {
+    expect(parsePlaceShare('https://naver.me/abc?x=1').url).toBe('https://naver.me/abc?x=1');
+    expect(parsePlaceShare('https://naver.me/abc/').url).toBe('https://naver.me/abc/');
+    expect(parsePlaceShare('https://map.naver.com/p/entry/place/1868364770에서').url).toBe(
+      'https://map.naver.com/p/entry/place/1868364770에서',
+    );
+  });
+
+  it('이름을 40자로 자를 때 이모지가 반쪽이 되지 않고 UTF-16 길이도 40 이하', () => {
+    const n = `${'가'.repeat(39)}😀뒤`;
+    const r = parsePlaceShare(`${n}\nhttps://kko.to/x`);
+    expect(r.name).toBe('가'.repeat(39));
+    const e = parsePlaceShare(`가${'😀'.repeat(30)}\nhttps://kko.to/x`);
+    expect(e.name).toBe(`가${'😀'.repeat(19)}`);
+    expect(e.name!.length).toBeLessThanOrEqual(40);
+    expect(clipName('😀'.repeat(30))).toBe('😀'.repeat(20));
+    expect(clipName('가나다', 2)).toBe('가나');
+  });
+
+  it(') 3만 개가 붙은 입력도 느려지지 않는다', () => {
+    const t0 = performance.now();
+    parsePlaceShare(`https://kko.to/x${')'.repeat(30000)}`);
+    parsePlaceShare(`우슬 https://map.naver.com/a${')'.repeat(30000)}`);
+    parsePlaceShare('가'.repeat(100000));
+    parsePlaceShare(`${'서울 '.repeat(5000)}https://kko.to/x`);
+    parsePlaceShare('\n'.repeat(100000));
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+
+  it('정상 링크 뒤 닫는 괄호 여러 개', () => {
+    expect(parsePlaceShare('(우슬 https://kko.to/x))').url).toBe('https://kko.to/x');
   });
 });
 
