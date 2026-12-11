@@ -30,6 +30,10 @@ const nextConfig: NextConfig = {
   // content/blog 파일을 확실히 포함하되 공개 정적 자산으로 복사하지는 않는다.
   outputFileTracingIncludes: {
     "/api/blog/private/*": ["./content/blog/**/*.md"],
+    // OG 카드 글꼴 — 런타임에 readFile 로 읽으므로 함수 번들에 확실히 넣는다.
+    "/opengraph-image": ["./assets/fonts/*.ttf"],
+    "/rooms/[id]/opengraph-image": ["./assets/fonts/*.ttf"],
+    "/blog/[slug]/opengraph-image": ["./assets/fonts/*.ttf"],
   },
   async headers() {
     return [

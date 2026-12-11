@@ -1,4 +1,5 @@
 import { ImageResponse } from 'next/og';
+import { loadOgFonts, OG_FONT_FAMILY } from '@/lib/og-fonts';
 import { getRoom } from '@/lib/rooms';
 import { formatDateKRLong } from '@/lib/format';
 
@@ -47,7 +48,7 @@ export default async function OgImage({
           background:
             'linear-gradient(135deg, #18181b 0%, #27272a 60%, #3f3f46 100%)',
           color: '#fafafa',
-          fontFamily: 'sans-serif',
+          fontFamily: OG_FONT_FAMILY,
         }}
       >
         <div style={{ fontSize: 32, color: '#a1a1aa', display: 'flex' }}>
@@ -124,6 +125,6 @@ export default async function OgImage({
         </div>
       </div>
     ),
-    { ...size },
+    { ...size, fonts: await loadOgFonts() },
   );
 }

@@ -1,4 +1,5 @@
 import { ImageResponse } from 'next/og';
+import { loadOgFonts, OG_FONT_FAMILY } from '@/lib/og-fonts';
 import { getPost } from '@/lib/blog';
 
 export const alt = '모일까 블로그 글 대표 이미지';
@@ -29,6 +30,7 @@ export default async function OpenGraphImage({
           background: '#18181b',
           color: '#fafafa',
           padding: '72px 80px',
+          fontFamily: OG_FONT_FAMILY,
         }}
       >
         <div
@@ -67,6 +69,6 @@ export default async function OpenGraphImage({
         </div>
       </div>
     ),
-    size,
+    { ...size, fonts: await loadOgFonts() },
   );
 }
