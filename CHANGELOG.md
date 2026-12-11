@@ -9,6 +9,11 @@
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-11
+
+### 수정
+- 카톡·슬랙에 링크를 공유할 때 뜨는 미리보기 카드(홈·방·블로그)의 글씨가 사이트와 다른 가는 기본 글꼴로 나오던 것을, 사이트와 같은 계열의 Pretendard 로 바꿈 ([#131](https://github.com/milcho0604/daypoll/pull/131))
+
 ## [2.3.1] - 2026-11-30
 
 ### 수정
@@ -234,7 +239,8 @@
 - 마감일, 방장 강퇴, PIN 으로 다른 기기 복원, 결과 캘린더(.ics), 공유 이미지(OG)
 - Socket.IO 실시간 반영, 어드민 페이지
 
-[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/milcho0604/daypoll/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/milcho0604/daypoll/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/milcho0604/daypoll/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/milcho0604/daypoll/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/milcho0604/daypoll/compare/v2.1.0...v2.2.0
