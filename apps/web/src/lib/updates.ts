@@ -13,6 +13,14 @@ export interface UpdateEntry {
 
 export const UPDATES: UpdateEntry[] = [
   {
+    version: '2.3.2',
+    date: '2026-12-11',
+    title: '카톡 미리보기 글씨가 또렷해졌어요',
+    items: [
+      '단톡방에 링크를 보내면 뜨는 미리보기 카드 글씨를 모일까 화면과 같은 글꼴로 바꿨어요.',
+    ],
+  },
+  {
     version: '2.3.1',
     date: '2026-11-30',
     title: '지도 링크 붙여넣기가 더 똑똑해졌어요',

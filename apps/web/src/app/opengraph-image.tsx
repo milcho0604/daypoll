@@ -1,4 +1,5 @@
 import { ImageResponse } from 'next/og';
+import { loadOgFonts, OG_FONT_FAMILY } from '@/lib/og-fonts';
 
 export const runtime = 'nodejs';
 export const alt = '모일까 — 회원가입 없이 날짜 맞추기';
@@ -40,7 +41,7 @@ export default async function OgImage() {
           justifyContent: 'center',
           background:
             'linear-gradient(135deg, #fffbeb 0%, #fef3c7 60%, #fcd34d 100%)',
-          fontFamily: 'system-ui, sans-serif',
+          fontFamily: OG_FONT_FAMILY,
           padding: '64px',
           gap: '24px',
         }}
@@ -115,6 +116,6 @@ export default async function OgImage() {
         </div>
       </div>
     ),
-    { ...size },
+    { ...size, fonts: await loadOgFonts() },
   );
 }
