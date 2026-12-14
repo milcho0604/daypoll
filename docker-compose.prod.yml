@@ -76,7 +76,7 @@ services:
   # 일일 DB 백업 — 컨테이너 안 cron 으로 외장 디스크에 .sql.gz 저장.
   # macOS launchd / TCC 의존성 제거. Docker 죽으면 백업도 멈춤 (일관됨).
   backup:
-    image: prodrigestivill/postgres-backup-local:16@sha256:a0103fbce0c48ccc7693ddbb2a2bfa733048db845354f635efef9e4566de185d
+    image: prodrigestivill/postgres-backup-local:16@sha256:3bf33549cd42c2556b6d3024e52ec2f97ab7e2be4d6f9a656baed100336daea3
     container_name: moilga-backup
     restart: unless-stopped
     security_opt:
